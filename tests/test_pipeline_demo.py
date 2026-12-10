@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import pickle
+import re
 from pathlib import Path
 
 import pytest
@@ -33,12 +34,35 @@ def test_full_pipeline_on_demo_data(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         html = html_files[0].read_text(encoding="utf-8")
         assert "Today" in html
         assert "WATCH" in html
+        assert 'id="insights"' in html
+        assert 'class="card insight-card"' in html
+
+        # Visible text outside <style>, <script>, <svg>, and (possibly nested) <details> must not expose code tokens or snake_case
+        top_parts = []
+        pos = 0
+        depth = 0
+        for m in re.finditer(r"<(/?)details\b[^>]*>", html, flags=re.I):
+            if depth == 0:
+                top_parts.append(html[pos : m.start()])
+            depth = max(0, depth + (-1 if m.group(1) == "/" else 1))
+            pos = m.end()
+        if depth == 0:
+            top_parts.append(html[pos:])
+        stripped = "".join(top_parts)
+        stripped = re.sub(r"<style\b.*?</style>|<script\b.*?</script>|<svg\b.*?</svg>", " ", stripped, flags=re.S)
+        vis_text = re.sub(r"<[^>]+>", " ", stripped)
+        for tok in ("->", ">=", "<=", "hr_ok", "illness_like", "/Users/"):
+            assert tok not in vis_text, f"Visible text leaked token: {tok}"
+        snake_hits = re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", vis_text)
+        assert not snake_hits, f"Visible text leaked snake_case: {snake_hits[:5]}"
 
         state = pickle.loads((home / "work" / "last_run.pkl").read_bytes())
         findings = state["findings"]
         ctx = state["ctx"]
 
         assert len(findings) >= 10
+        assert "deep_insights" in ctx
+        assert len(ctx["deep_insights"].get("cards") or []) >= 4
 
         expected_modules = (
             "anomaly",

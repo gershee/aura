@@ -33,7 +33,7 @@ import numpy as np
 
 from . import config
 
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2
 
 HOME_TZ_NAME = "America/Chicago"
 HOME_TZ = ZoneInfo(HOME_TZ_NAME)
@@ -574,6 +574,7 @@ def _generate_runs(
     details_map: dict[int, dict[str, Any]] = {}
     day_runs: dict[dt.date, dict[str, Any]] = {}
     act_id = 900_000_001
+    last_run_date: dt.date | None = None
 
     # Two 10-week build blocks leading into 10k and Half Marathon
     b1_start = race_10k - dt.timedelta(days=70)
@@ -732,8 +733,11 @@ def _generate_runs(
                 target_hr = float(rng.uniform(134.0, 140.5))
                 act_name = "Treadmill Easy Run" if is_treadmill else "Chicago Easy Run"
 
-            # Convert base_pace -> speed (m/s), apply fitness trend + heat penalty + small run noise
-            base_speed = (MI_M / (base_pace * 60.0)) * fit_speed_mult * (1.0 - heat_pen)
+            # Convert base_pace -> speed (m/s), apply fitness trend + heat penalty + rest/morning shifts + noise
+            rest_days = (cur - last_run_date).days if last_run_date is not None else 2
+            rest_boost = 0.017 if (not is_treadmill and not is_lisbon and rest_days >= 3) else 0.0
+            morning_boost = 0.011 if (not is_treadmill and not is_lisbon and start_h < 9.5) else 0.0
+            base_speed = (MI_M / (base_pace * 60.0)) * fit_speed_mult * (1.0 - heat_pen) * (1.0 + rest_boost + morning_boost)
             base_speed *= float(1.0 + rng.normal(0.0, 0.011))
             base_speed = float(np.clip(base_speed, 2.2, 4.4))
 
@@ -821,6 +825,7 @@ def _generate_runs(
                 "max_hr": max_hr,
             }
             act_id += 1
+            last_run_date = cur
 
         cur += dt.timedelta(days=1)
         day_idx += 1
@@ -1040,6 +1045,9 @@ def prepare(
     timeline_cutoff = end - dt.timedelta(days=124)  # ~4 months of minute-level timelines
     hrv_hist: list[float] = []
     load_hist: list[float] = []
+    prev_day_stress = 27.0
+    steps_hist: list[int] = []
+    miles_hist: list[float] = []
 
     for i, d in enumerate(dates):
         prog = i / max(n - 1, 1)
@@ -1097,9 +1105,11 @@ def prepare(
             in_bed_h = 7.6 + rng.normal(0.0, 0.18)
         in_bed_h = float(np.clip(in_bed_h, 5.4, 9.8))
 
-        # --- Baselines with smooth 2-year fitness trend
-        base_rhr = 52.0 - 3.0 * prog
-        base_hrv = 56.5 + 3.5 * prog
+        # --- Baselines with smooth 2-year fitness trend + gentle daylight & 28d mileage modulation
+        daylight_h = 12.15 + 3.05 * math.sin(2.0 * math.pi * (d.timetuple().tm_yday - 80) / 365.25)
+        miles_28d = float(sum(miles_hist[-28:]))
+        base_rhr = 52.0 - 3.0 * prog - 0.18 * (daylight_h - 12.15)
+        base_hrv = 56.0 + 3.0 * prog + 0.55 * (daylight_h - 12.15) + 0.03 * miles_28d
         base_resp = 14.6
         base_sleep_hr = base_rhr + 2.3
         base_stress = 17.0
@@ -1148,6 +1158,22 @@ def prepare(
         if not in_trip and wx["night_temp_f"] > 72.0:
             awake_min += 10.5
             score -= 3.2
+
+        # 5. Prev-day daytime stress carryover into overnight recovery
+        if not is_quiet_buffer and not is_last_watch:
+            ds_excess = prev_day_stress - 27.0
+            hrv -= 0.25 * ds_excess
+            sleep_stress += 0.16 * max(0.0, ds_excess)
+            score -= 0.20 * ds_excess
+
+        # 6. Multi-day activity wave: 48h run rebound + 72h low-step dip
+        if not is_quiet_buffer and not is_last_watch:
+            if day_runs.get(d - dt.timedelta(days=2)) is not None:
+                hrv += 2.2
+                sleep_stress -= 1.3
+            if len(steps_hist) >= 3 and steps_hist[-3] <= 9000:
+                hrv -= 2.1
+                rhr += 0.65
 
         # --- Planted special episodes
         if is_alcohol:
@@ -1448,6 +1474,9 @@ def prepare(
             "stressHistoryFactorPercent": int(np.clip(round(95 - sleep_stress * 1.4), 20, 100)),
         }]
         _write_gz_json(home / "raw" / "readiness" / f"{d.isoformat()}.json.gz", {"ok": True, "data": readiness_payload, "fetched": fetched_iso})
+        prev_day_stress = day_stress
+        steps_hist.append(total_steps)
+        miles_hist.append(float(cur_run["miles"]) if cur_run else 0.0)
 
     # 6. events.json (Flu (demo) + aftermath, Lisbon trip (demo), alcohol nights, race references; NOT Illness 2)
     events_list: list[dict[str, str]] = [

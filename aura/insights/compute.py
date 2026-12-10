@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,24 @@ def _r(val: Any, nd: int = 2) -> float | None:
     if np.isnan(fv) or np.isinf(fv):
         return None
     return round(fv, nd)
+
+
+def _json_safe(obj: Any) -> Any:
+    """Recursively convert numpy scalars and NaN/Inf values to JSON-safe Python primitives."""
+    if obj is None or isinstance(obj, (str, bool, int)):
+        return obj
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        fv = float(obj)
+        return None if (math.isnan(fv) or math.isinf(fv)) else fv
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
 
 
 def _boot_mean_ci(arr: Any, n_boot: int = 1000, seed: int = 42) -> tuple[float | None, float | None, float | None]:
@@ -959,7 +978,7 @@ def _card_5_baseline_map(df: pd.DataFrame, clean: pd.Series) -> dict[str, Any] |
     if "hrv" not in df.columns or "rhr" not in df.columns or "day_stress_avg" not in df.columns:
         return None
     c = df[clean].sort_values("date").copy()
-    has_wx = ("wx_daylight_h" in c.columns) and (c["wx_daylight_h"].notna().sum() >= 120)
+    has_wx = bool(("wx_daylight_h" in c.columns) and (c["wx_daylight_h"].notna().sum() >= 120))
 
     hrv_cols = ["hrv", "run_miles_28d", "day_stress_avg"] + (["wx_daylight_h"] if has_wx else [])
     c_hrv = c.dropna(subset=hrv_cols).copy()
@@ -1632,7 +1651,7 @@ def compute_cards(
         ]
         rel_n = int(len(rel_outdoor))
 
-    return {
+    return _json_safe({
         "schema_version": 2,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "dataset_start": df["date"].min().date().isoformat() if len(df) else "",
@@ -1642,7 +1661,7 @@ def compute_cards(
         "n_hrv_nights": int((clean & df["hrv"].notna()).sum()) if "hrv" in df.columns else 0,
         "n_runs_outdoor_hr_ok": rel_n,
         "cards": cards,
-    }
+    })
 
 
 def export_cards(
