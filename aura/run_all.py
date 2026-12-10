@@ -237,6 +237,20 @@ def main(argv: list[str] | None = None, demo: bool = False) -> int:
     tagged = config.DATA / "daily_tagged.csv"
     df.to_csv(tagged, index=False)
     os.chmod(tagged, 0o600)
+
+    print("== deep insights", flush=True)
+    try:
+        from . import deep_insights
+
+        cards_data = deep_insights.refresh_deep_cards()
+        if isinstance(cards_data, dict) and cards_data.get("cards"):
+            ctx["deep_insights"] = cards_data
+            print(f"  deep insights ready ({len(cards_data['cards'])} cards)", flush=True)
+        else:
+            print("  deep insights: no cards met gating thresholds; using standard cards", flush=True)
+    except Exception as exc:  # noqa: BLE001  fallback gracefully to standard cards
+        print(f"  deep insights unavailable ({type(exc).__name__}: {exc}); falling back", flush=True)
+
     try:  # everything the report needs, so the report can be re-rendered without re-running modules
         st = config.WORK / "last_run.pkl"
         st.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

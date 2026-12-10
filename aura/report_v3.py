@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from . import config
+from . import config, deep_insights
 from .findings import Finding
 from . import report_training as _rt
 
@@ -2857,7 +2857,21 @@ def _build_humidity_card(by_id: dict[str, Finding]) -> str:
 
 
 def _render_insights(df: pd.DataFrame, findings: list[Finding], ctx: dict) -> tuple[str, str]:
-    """Return (insights_section_html, seasonal_offseason_card_html)."""
+    """Render deep insight cards when supported, else fall back cleanly to standard cards."""
+    cards_data = ctx.get("deep_insights") if isinstance(ctx, dict) else None
+    if not (isinstance(cards_data, dict) and cards_data.get("cards")):
+        try:
+            cards_data = deep_insights.load_deep_cards(auto_rebuild=True)
+        except Exception:  # noqa: BLE001
+            cards_data = None
+    if isinstance(cards_data, dict) and cards_data.get("cards"):
+        try:
+            html_sec = deep_insights.render_deep_insights_section(cards_data, max_visible=6)
+            extra_drawer = deep_insights.render_extra_deep_cards_drawer(cards_data, start_index=6)
+            if html_sec:
+                return html_sec, extra_drawer
+        except Exception:  # noqa: BLE001
+            pass
     return _render_legacy_insights(df, findings, ctx)
 
 
@@ -3030,13 +3044,16 @@ def _render_details_section(
     drawers: list[str] = []
 
     if seasonal_humidity_card:
-        drawers.append(
-            '<details class="mod-drawer">'
-            '<summary><span class="drawer-title">Seasonal insight (May\u2013Sep): summer humidity</span>'
-            '<span class="drawer-count">1 insight</span></summary>'
-            f'<div class="drawer-body">{seasonal_humidity_card}</div>'
-            "</details>"
-        )
+        if seasonal_humidity_card.lstrip().startswith("<details"):
+            drawers.append(seasonal_humidity_card)
+        else:
+            drawers.append(
+                '<details class="mod-drawer">'
+                '<summary><span class="drawer-title">Seasonal insight (May\u2013Sep): summer humidity</span>'
+                '<span class="drawer-count">1 insight</span></summary>'
+                f'<div class="drawer-body">{seasonal_humidity_card}</div>'
+                "</details>"
+            )
 
     fit_ctx = _ctx_ok(ctx, "fitness")
     rec_ctx = _ctx_ok(ctx, "recovery")
