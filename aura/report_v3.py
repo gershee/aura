@@ -54,6 +54,7 @@ MODULE_NOTES = {
 
 _NAN_RE = re.compile(r"(?<![A-Za-z])[+-]?nan(?![A-Za-z])", re.IGNORECASE)
 _NONE_RE = re.compile(r"(?<![A-Za-z])(?:None|NaT)(?![A-Za-z])")
+_PATH_RE = re.compile(r"(?:/(?:Users|home)/\S+|[A-Za-z]:\\\S+)")
 
 
 # ------------------------------------------------------------------ safe formatting
@@ -86,8 +87,75 @@ def _clean_text(s: Any) -> str:
     return txt
 
 
+def _humanize_visible(s: Any) -> str:
+    txt = _clean_text(s)
+    if not txt:
+        return ""
+    txt = _PATH_RE.sub("", txt)
+    txt = re.sub(r"\bhr_ok\b", "reliable-HR", txt)
+    txt = re.sub(r"\billness_like\b", "illness-like", txt)
+    txt = re.sub(r"\baftermath\b", "post-event recovery", txt)
+    txt = txt.replace("->", "\u2192").replace(">=", "\u2265").replace("<=", "\u2264")
+    return " ".join(txt.split())
+
+
 def esc(s: Any) -> str:
     return html.escape(_clean_text(s), quote=True)
+
+
+def esc_vis(s: Any) -> str:
+    return html.escape(_humanize_visible(s), quote=True)
+
+
+def _fmt_clock_12h(hhmm: Any) -> str:
+    s = _clean_text(hhmm).strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})$", s)
+    if not m:
+        return s
+    hr, mn = int(m.group(1)) % 24, int(m.group(2))
+    ampm = "AM" if hr < 12 else "PM"
+    hr12 = hr % 12 or 12
+    return f"{hr12}:{mn:02d} {ampm}" if mn else f"{hr12} {ampm}"
+
+
+def _parse_sick_text(sick_str: Any) -> dict[str, str]:
+    raw = _clean_text(sick_str).strip()
+    if not raw:
+        return {"level": "", "label": "", "advice": "", "reliability": "", "raw": ""}
+    low = raw.lower()
+    if "likely fighting something" in low:
+        level, label = "likely", "Likely fighting something"
+    elif "watch -" in low or "watch:" in low or "a bit off" in low:
+        level, label = "watch", "Watch"
+    elif "clear -" in low or "looks like your normal" in low:
+        level, label = "clear", "Clear"
+    else:
+        level, label = "info", "Health check"
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    advice = ""
+    reliability = ""
+    for ln in lines:
+        if ln.lower().startswith("how reliable:"):
+            reliability = ln
+        elif any(k in ln.lower() for k in ("take it easy", "go easy", "if you feel bad", "re-check")):
+            advice = ln
+    return {"level": level, "label": label, "advice": advice, "reliability": reliability, "raw": raw}
+
+
+def _canonical_vo2(ctx: dict | None) -> float | None:
+    if not isinstance(ctx, dict):
+        return None
+    tr_vo2 = (_ctx_ok(ctx, "training") or {}).get("vo2") or []
+    for row in reversed(tr_vo2):
+        v = _num(row.get("vo2"))
+        if v is not None:
+            return v
+    fit_vo2 = (_ctx_ok(ctx, "fitness") or {}).get("vo2") or []
+    for row in reversed(fit_vo2):
+        v = _num(row.get("vo2"))
+        if v is not None:
+            return v
+    return None
 
 
 def _num(v: Any) -> float | None:
@@ -254,9 +322,9 @@ def _fallback_today(df: pd.DataFrame) -> dict:
 # ------------------------------------------------------------------ headline picker
 def pick_top_findings(findings: list[Finding], k_max: int = 7) -> list[Finding]:
     """Rank high/medium findings (new modules first on ties), capping per-module dominance."""
-    pool = [f for f in findings if f.confidence in ("high", "medium") and not f.extra.get("no_headline")]
+    pool = [f for f in findings if f.confidence in ("high", "medium") and not f.extra.get("no_headline") and f.id != "rec_validation"]
     if len(pool) < 5:
-        pool = pool + [f for f in findings if f.confidence == "lead" and f not in pool]
+        pool = pool + [f for f in findings if f.confidence == "lead" and f not in pool and f.id != "rec_validation"]
 
     def sort_key(f: Finding):
         return (-round(f.rank, 4), 0 if f.module in NEW_MODULES else 1, -f.rank, f.id)
@@ -1515,6 +1583,463 @@ def chart_for(f: Finding) -> str:
     return ""
 
 
+# ------------------------------------------------------------------ Phone-first SVGs (360px viewBox, >=12px text)
+def svg_sparkline_14d(
+    dates: list[str],
+    values: list[float | None],
+    p10: float | None,
+    med: float | None,
+    p90: float | None,
+    label: str,
+    unit: str,
+    hi_good: bool = True,
+    nd: int = 0,
+) -> str:
+    """Minimalist 14-day sparkline without internal tiny text (labels live in HTML)."""
+    w, h = 180, 44
+    pad_l, pad_r, pad_t, pad_b = 6, 8, 6, 6
+    pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
+    n = len(values)
+    pts = [(i, _num(v)) for i, v in enumerate(values)]
+    valid = [(i, v) for i, v in pts if v is not None]
+    if len(valid) < 2:
+        return f'<svg class="spark-svg" viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{esc(label)}"></svg>'
+
+    all_v = [v for _, v in valid] + [b for b in (p10, med, p90) if b is not None]
+    lo, hi = min(all_v), max(all_v)
+    span = hi - lo or 1.0
+    lo -= span * 0.14
+    hi += span * 0.14
+
+    X = lambda i: pad_l + pw * (i / max(n - 1, 1))
+    Y = lambda v: pad_t + ph * (1.0 - (v - lo) / (hi - lo))
+
+    last_i, last_v = valid[-1]
+    dot_cls = "svg-accent"
+    if p10 is not None and p90 is not None:
+        if hi_good:
+            dot_cls = "svg-good" if last_v >= p90 else "svg-bad" if last_v <= p10 else "svg-accent"
+        else:
+            dot_cls = "svg-good" if last_v <= p10 else "svg-bad" if last_v >= p90 else "svg-accent"
+
+    aria = f"{label}: latest {_fmt(last_v, nd, unit)} on {dates[last_i]}"
+    parts = [f'<svg class="spark-svg" viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{esc(aria)}">']
+    if p10 is not None and p90 is not None:
+        y_top, y_bot = Y(p90), Y(p10)
+        parts.append(f'<rect class="svg-band" x="{pad_l}" y="{min(y_top, y_bot):.1f}" width="{pw}" height="{max(abs(y_bot - y_top), 2.0):.1f}" rx="3"/>')
+    if med is not None:
+        parts.append(f'<line class="svg-grid-dash" x1="{pad_l}" y1="{Y(med):.1f}" x2="{w - pad_r}" y2="{Y(med):.1f}"/>')
+
+    segs: list[list[tuple[int, float]]] = []
+    cur: list[tuple[int, float]] = []
+    for i, v in valid:
+        if cur and i - cur[-1][0] > 3:
+            segs.append(cur)
+            cur = []
+        cur.append((i, v))
+    if cur:
+        segs.append(cur)
+    for seg in segs:
+        if len(seg) >= 2:
+            d_str = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in seg)
+            parts.append(f'<polyline class="svg-spark-line" points="{d_str}" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>')
+        else:
+            i, v = seg[0]
+            parts.append(f'<circle class="svg-accent" cx="{X(i):.1f}" cy="{Y(v):.1f}" r="2.2"/>')
+    lx, ly = X(last_i), Y(last_v)
+    parts.append(f'<circle class="{dot_cls}" cx="{lx:.1f}" cy="{ly:.1f}" r="6" opacity="0.22"/>')
+    parts.append(f'<circle class="{dot_cls}" cx="{lx:.1f}" cy="{ly:.1f}" r="3.6"/>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_calendar_12w(df: pd.DataFrame, col: str = "score", weeks: int = 12) -> str:
+    if df is None or not len(df) or col not in df:
+        return ""
+    end_dt = pd.Timestamp(df["date"].max()).normalize()
+    grid_end = end_dt + pd.Timedelta(days=6 - end_dt.weekday())
+    grid_start = grid_end - pd.Timedelta(days=weeks * 7 - 1)
+
+    lookup: dict[pd.Timestamp, tuple[float | None, bool]] = {}
+    sub = df[(df["date"] >= grid_start) & (df["date"] <= end_dt)]
+    for _, r in sub.iterrows():
+        lookup[pd.Timestamp(r["date"]).normalize()] = (_num(r.get(col)), bool(_num(r.get("away")) == 1))
+
+    cell, gap = 21, 4
+    step = cell + gap
+    left, top = 40, 22
+    w, h = 360, top + 7 * step + 4
+    breaks = (65.0, 72.0, 80.0, 86.0)
+
+    def level_cls(v: float | None) -> str:
+        if v is None:
+            return "cal-empty"
+        if v < breaks[0]:
+            return "cal-n2"
+        if v < breaks[1]:
+            return "cal-n1"
+        if v < breaks[2]:
+            return "cal-0"
+        if v < breaks[3]:
+            return "cal-p1"
+        return "cal-p2"
+
+    parts = [f'<svg class="cal-svg" viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="12-week sleep score rhythm">']
+    for r_i, dlab in ((0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")):
+        y_mid = top + r_i * step + cell * 0.72
+        parts.append(f'<text class="svg-muted" x="{left - 6}" y="{y_mid:.1f}" font-size="12" text-anchor="end">{dlab}</text>')
+
+    last_m = None
+    last_mx = -99
+    for wk_i in range(weeks):
+        col_x = left + wk_i * step
+        mon_dt = grid_start + pd.Timedelta(days=wk_i * 7)
+        if mon_dt.month != last_m and mon_dt <= end_dt:
+            if col_x - last_mx >= 36:
+                parts.append(f'<text class="svg-muted" x="{col_x}" y="14" font-size="12">{mon_dt.strftime("%b")}</text>')
+                last_mx = col_x
+            last_m = mon_dt.month
+        for dow_i in range(7):
+            d = mon_dt + pd.Timedelta(days=dow_i)
+            if d > end_dt:
+                continue
+            y = top + dow_i * step
+            val, away = lookup.get(d, (None, False))
+            tip = f"{d.strftime('%b %-d (%a)')}: {_fmt(val, 0, ' pts')}" + (" (away)" if away else "")
+            parts.append(f'<rect class="{level_cls(val)}" x="{col_x}" y="{y}" width="{cell}" height="{cell}" rx="4"><title>{esc(tip)}</title></rect>')
+            if away:
+                parts.append(f'<circle class="cal-away-dot" cx="{col_x + cell - 4:.1f}" cy="{y + 4:.1f}" r="2"/>')
+    parts.append("</svg>")
+    swatches = [("cal-n2", "<65"), ("cal-n1", "65\u201371"), ("cal-0", "72\u201379"), ("cal-p1", "80\u201385"), ("cal-p2", "86+")]
+    leg = '<div class="cal-legend">' + "".join(f'<span class="cal-leg-item"><i class="swatch {c}"></i>{esc(l)}</span>' for c, l in swatches) + '<span class="cal-leg-item">dot = away</span></div>'
+    return f'<div class="cal-block">{"".join(parts)}{leg}</div>'
+
+
+def _compact_clock(hhmm: Any) -> str:
+    m = re.match(r"^(\d{1,2}):(\d{2})$", _clean_text(hhmm).strip())
+    if not m:
+        return ""
+    hr, mn = int(m.group(1)) % 24, int(m.group(2))
+    suf = "a" if hr < 12 else "p"
+    hr12 = hr % 12 or 12
+    return f"{hr12}:{mn:02d}{suf}"
+
+
+def svg_week_lollipop(dow_rows: list[dict]) -> str:
+    rows = [r for r in (dow_rows or []) if _num(r.get("score")) is not None]
+    if len(rows) < 7:
+        return ""
+    w, h = 360, 166
+    left, right, top, bottom = 12, 12, 24, 44
+    pw, ph = w - left - right, h - top - bottom
+    scores = [float(r["score"]) for r in rows]
+    y_lo = max(50.0, math.floor(min(scores) - 4))
+    y_hi = min(100.0, math.ceil(max(scores) + 4))
+    best_i = max(range(len(rows)), key=lambda i: scores[i])
+    worst_i = min(range(len(rows)), key=lambda i: scores[i])
+    mean_s = sum(scores) / len(scores)
+    col_w = pw / len(rows)
+
+    Y = lambda v: top + ph * (1.0 - (v - y_lo) / max(y_hi - y_lo, 1.0))
+    base_y = top + ph
+
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sleep score and bedtime by day of week">',
+        f'<text class="svg-muted" x="{left}" y="14" font-size="12">Avg sleep score by night (typical bedtime below)</text>',
+        f'<line class="svg-grid-dash" x1="{left}" y1="{Y(mean_s):.1f}" x2="{w - right}" y2="{Y(mean_s):.1f}"/>',
+    ]
+    for i, r in enumerate(rows):
+        sc = float(r["score"])
+        cx = left + (i + 0.5) * col_w
+        cy = Y(sc)
+        cls = "svg-good" if i == best_i else "svg-amber" if i == worst_i else "svg-accent"
+        stroke_cls = "svg-line-good" if i == best_i else "svg-line-amber" if i == worst_i else "svg-line-accent"
+        parts.append(f'<line class="{stroke_cls}" x1="{cx:.1f}" y1="{base_y:.1f}" x2="{cx:.1f}" y2="{cy:.1f}" stroke-width="2.6" opacity="0.55"/>')
+        parts.append(f'<circle class="{cls}" cx="{cx:.1f}" cy="{cy:.1f}" r="6.2"/>')
+        parts.append(f'<text class="svg-label" x="{cx:.1f}" y="{cy - 10:.1f}" font-size="12" font-weight="700" text-anchor="middle">{sc:.0f}</text>')
+        day = _clean_text(r.get("dow"))
+        parts.append(f'<text class="svg-label" x="{cx:.1f}" y="{h - 26}" font-size="12" font-weight="600" text-anchor="middle">{esc(day)}</text>')
+        bed = _compact_clock(r.get("bed"))
+        if bed:
+            parts.append(f'<text class="svg-muted" x="{cx:.1f}" y="{h - 9}" font-size="12" text-anchor="middle">{esc(bed)}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_bedtime_cliff(bins: list[dict], slope_hi: float = 7.4, bend_hhmm: str = "") -> str:
+    rows = [(b.get("bin"), _num(b.get("mean"))) for b in (bins or []) if _num(b.get("mean")) is not None]
+    if len(rows) < 4:
+        return ""
+    w, h = 360, 152
+    left, right, top, bottom = 34, 16, 24, 28
+    pw, ph = w - left - right, h - top - bottom
+    vals = [v for _, v in rows]
+    lo = math.floor(min(vals) - 3)
+    hi = math.ceil(max(vals) + 4)
+
+    X = lambda i: left + pw * (i / max(len(rows) - 1, 1))
+    Y = lambda v: top + ph * (1.0 - (v - lo) / max(hi - lo, 1.0))
+
+    bend_short = _compact_clock(bend_hhmm) or "cliff"
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sleep score by bedtime showing drop-off">',
+        f'<text class="svg-muted" x="{left}" y="14" font-size="12">Sleep score by lights-out time</text>',
+    ]
+    for v in (round(lo + (hi - lo) * 0.15), round((lo + hi) / 2), round(hi - (hi - lo) * 0.15)):
+        yv = Y(v)
+        parts.append(f'<line class="svg-grid" x1="{left}" y1="{yv:.1f}" x2="{w - right}" y2="{yv:.1f}"/>')
+        parts.append(f'<text class="svg-muted" x="{left - 6}" y="{yv + 4:.1f}" font-size="12" text-anchor="end">{v:.0f}</text>')
+
+    bend_idx = next((i for i, (lbl, _) in enumerate(rows) if "23:30" in str(lbl) or "00:00" in str(lbl)), len(rows) // 2)
+    bx = X(bend_idx)
+    by = Y(rows[bend_idx][1])
+    parts.append(f'<line class="svg-line-amber" x1="{bx:.1f}" y1="{top}" x2="{bx:.1f}" y2="{top + ph}" stroke-dasharray="4 3" stroke-width="1.5"/>')
+
+    poly = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, (_, v) in enumerate(rows))
+    parts.append(f'<polyline class="svg-line-accent" points="{poly}" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>')
+    for i, (lbl, v) in enumerate(rows):
+        if i == bend_idx:
+            continue
+        cls = "svg-bad" if i > bend_idx else "svg-accent"
+        parts.append(f'<circle class="{cls}" cx="{X(i):.1f}" cy="{Y(v):.1f}" r="3.8"/>')
+
+    parts.append(f'<circle class="svg-amber" cx="{bx:.1f}" cy="{by:.1f}" r="6" stroke="var(--surface)" stroke-width="2"/>')
+    cliff_lbl = f"{bend_short} cliff" if bend_short != "cliff" else "Bedtime cliff"
+    parts.append(f'<text class="svg-label" x="{bx - 8:.1f}" y="{by - 11:.1f}" font-size="12" font-weight="700" text-anchor="end">{esc(cliff_lbl)}</text>')
+    parts.append(f'<text class="svg-bad" x="{left + 6:.1f}" y="{top + ph - 10:.1f}" font-size="12" font-weight="600" text-anchor="start">-{slope_hi:.1f} pts/hr past {esc(bend_short)}</text>')
+
+    tick_map = {0: str(rows[0][0]), 2: str(rows[min(2, len(rows) - 1)][0]), bend_idx: str(rows[bend_idx][0]), len(rows) - 1: str(rows[-1][0])}
+    for idx, tlab in tick_map.items():
+        if 0 <= idx < len(rows):
+            anc = "start" if idx == 0 else "end" if idx == len(rows) - 1 else "middle"
+            parts.append(f'<text class="svg-muted" x="{X(idx):.1f}" y="{h - 7}" font-size="12" text-anchor="{anc}">{esc(tlab)}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_run_rebound_steps(rec_data: dict) -> str:
+    buckets = (rec_data or {}).get("buckets") or []
+    by_b = {b.get("bucket"): b for b in buckets}
+    lag2 = ((rec_data or {}).get("long_lag2_hrv") or {}).get("diff")
+    items: list[tuple[str, float, str]] = []
+    for key, fallback_lab in (("short", "Short"), ("medium", "Medium"), ("long", "Long")):
+        b = by_b.get(key) or {}
+        d = _num((b.get("effects_vs_no_run") or {}).get("hrv_dev", {}).get("diff"))
+        lab = _clean_text(b.get("label")) or fallback_lab
+        if len(lab) > 12:
+            lab = fallback_lab
+        if d is not None:
+            cls = "svg-amber" if key == "long" else "svg-accent"
+            items.append((lab, d, cls))
+    if _num(lag2) is not None:
+        items.append(("Night +2", float(lag2), "svg-good"))
+    if len(items) < 3:
+        return ""
+
+    w, h = 360, 152
+    left, right, top, bottom = 14, 14, 24, 34
+    pw, ph = w - left - right, h - top - bottom
+    vals = [x[1] for x in items] + [0.0]
+    lo, hi = min(vals) - 2.8, max(vals) + 2.4
+    Y = lambda v: top + ph * (1.0 - (v - lo) / max(hi - lo, 1.0))
+    y0 = Y(0.0)
+    col_w = pw / len(items)
+    bw = min(col_w * 0.56, 46.0)
+
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Next-night HRV change by run distance and Night +2 rebound">',
+        f'<text class="svg-muted" x="{left}" y="15" font-size="12">Overnight HRV vs rest days (ms)</text>',
+        f'<line class="svg-axis" x1="{left}" y1="{y0:.1f}" x2="{w - right}" y2="{y0:.1f}"/>',
+    ]
+    if len(items) == 4:
+        div_x = left + 3 * col_w
+        parts.append(f'<line class="svg-grid-dash" x1="{div_x:.1f}" y1="{top}" x2="{div_x:.1f}" y2="{top + ph}"/>')
+    for i, (lab, v, cls) in enumerate(items):
+        cx = left + (i + 0.5) * col_w
+        x0 = cx - bw / 2
+        yv = Y(v)
+        parts.append(f'<rect class="{cls}" x="{x0:.1f}" y="{min(y0, yv):.1f}" width="{bw:.1f}" height="{max(abs(yv - y0), 3.0):.1f}" rx="4" opacity="0.88"/>')
+        v_y = yv - 6 if v >= 0 else yv + 14
+        parts.append(f'<text class="svg-label" x="{cx:.1f}" y="{v_y:.1f}" font-size="12" font-weight="700" text-anchor="middle">{v:+.1f}</text>')
+        parts.append(f'<text class="svg-muted" x="{cx:.1f}" y="{h - 10}" font-size="12" text-anchor="middle">{esc(lab)}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_16w_miles(weekly: list[dict], plan_weeks: list[dict]) -> str:
+    hist = [(r.get("week_start"), _num(r.get("miles")) or 0.0, bool(r.get("partial"))) for r in (weekly or [])]
+    plan = [(wk.get("start"), _num(wk.get("target_miles")) or 0.0, bool(wk.get("is_current")), bool(wk.get("is_cutback"))) for wk in (plan_weeks or [])]
+    cur_done = {a: b for a, b, p in hist if p}
+    hist = [x for x in hist if not x[2]][-10:]
+    plan = plan[:6]
+    rows = [("h", a, b, False, False) for a, b, _ in hist] + [("p", a, b, c, d) for a, b, c, d in plan]
+    if len(rows) < 4:
+        return ""
+    w, h = 360, 106
+    left, right, top, bottom = 28, 10, 20, 22
+    pw, ph = w - left - right, h - top - bottom
+    hi = max(max(r[2] for r in rows) * 1.15, 10.0)
+    bw = pw / len(rows)
+    Y = lambda v: top + ph * (1.0 - v / hi)
+
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="16-week running mileage: past 10 weeks and next 6 planned">',
+        f'<text class="svg-muted" x="{left}" y="14" font-size="12">Miles/week: last {len(hist)} wks vs next {len(plan)} planned</text>',
+        f'<line class="svg-grid" x1="{left}" y1="{Y(0):.1f}" x2="{w - right}" y2="{Y(0):.1f}"/>',
+        f'<line class="svg-grid" x1="{left}" y1="{Y(hi):.1f}" x2="{w - right}" y2="{Y(hi):.1f}"/>',
+        f'<text class="svg-muted" x="{left - 5}" y="{Y(0) + 4:.1f}" font-size="12" text-anchor="end">0</text>',
+        f'<text class="svg-muted" x="{left - 5}" y="{Y(hi) + 9:.1f}" font-size="12" text-anchor="end">{hi:.0f}</text>',
+    ]
+    split_x = left + len(hist) * bw
+    parts.append(f'<line class="svg-grid-dash" x1="{split_x:.1f}" y1="{top}" x2="{split_x:.1f}" y2="{top + ph}"/>')
+    last_m = ""
+    last_mx = -99.0
+    for i, (kind, wk, mi, cur, cut) in enumerate(rows):
+        x0 = left + i * bw + bw * 0.14
+        bwid = max(bw * 0.72, 4.0)
+        yv = Y(mi)
+        bh = max(top + ph - yv, 1.5 if mi > 0 else 0.0)
+        if kind == "h":
+            parts.append(f'<rect class="svg-accent" x="{x0:.1f}" y="{yv:.1f}" width="{bwid:.1f}" height="{bh:.1f}" rx="2.5" opacity="0.85"/>')
+        else:
+            sty = "fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.8" if cur else ("fill:none;stroke:var(--muted);stroke-width:1.3;stroke-dasharray:2 2" if cut else "fill:none;stroke:var(--accent);stroke-width:1.4;stroke-dasharray:3 2")
+            parts.append(f'<rect style="{sty}" x="{x0:.1f}" y="{yv:.1f}" width="{bwid:.1f}" height="{bh:.1f}" rx="2.5"/>')
+            if cur and cur_done.get(wk):
+                dv = cur_done[wk]
+                parts.append(f'<rect class="svg-accent" x="{x0:.1f}" y="{Y(dv):.1f}" width="{bwid:.1f}" height="{max(top + ph - Y(dv), 2):.1f}" rx="2.5"/>')
+        ym = str(wk)[:7]
+        if ym != last_m and (x0 - last_mx) >= 54:
+            last_m = ym
+            last_mx = x0
+            parts.append(f'<text class="svg-muted" x="{x0 + bwid / 2:.1f}" y="{h - 6}" font-size="12" text-anchor="middle">{esc(_fmt_date(wk, "%b"))}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_80_20_bar(easy: float, steady: float, hard: float) -> str:
+    tot = (easy or 0.0) + (steady or 0.0) + (hard or 0.0)
+    if tot <= 0:
+        return ""
+    w, h = 360, 72
+    left, right = 10, 10
+    pw = w - left - right
+    segs = [("Easy", easy, "var(--good)"), ("Steady", steady, "var(--teal)"), ("Hard", hard, "var(--bad)")]
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Running time by heart-rate zone vs 80/20 target">',
+        f'<text class="svg-muted" x="{left}" y="14" font-size="12">Effort mix: {100 * easy / tot:.0f}% easy \u00b7 {100 * steady / tot:.0f}% steady \u00b7 {100 * hard / tot:.0f}% hard</text>',
+    ]
+    x = left
+    tx = left + pw * 0.80
+    for lab, v, col in segs:
+        wd = pw * (v / tot)
+        parts.append(f'<rect x="{x:.1f}" y="22" width="{max(wd, 0):.1f}" height="24" fill="{col}" opacity="0.88" rx="2"/>')
+        if wd > 36:
+            lbl_x = x + wd / 2
+            if x < tx < x + wd and abs(lbl_x - tx) < 34:
+                lbl_x = (x + tx) / 2
+            parts.append(f'<text x="{lbl_x:.1f}" y="38.5" font-size="12" font-weight="700" text-anchor="middle" fill="#fff">{100 * v / tot:.0f}%</text>')
+        x += wd
+    parts.append(f'<line x1="{tx:.1f}" y1="18" x2="{tx:.1f}" y2="52" stroke="var(--ink)" stroke-width="1.8" stroke-dasharray="3 2"/>')
+    parts.append(f'<text class="svg-muted" x="{tx:.1f}" y="66" font-size="12" text-anchor="end">80% easy target</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_stress_diverging(rows: list[tuple[str, float, str]]) -> str:
+    """Horizontal diverging bars on next-night sleep stress change."""
+    if not rows:
+        return ""
+    row_h = 28
+    top, bottom = 26, 12
+    label_x = 104
+    plot_left, right = 152, 46
+    w = 360
+    h = top + len(rows) * row_h + bottom
+    pw = w - plot_left - right
+    neg_max = max(2.8, max((-v for _, v, _ in rows if v < 0), default=2.0) * 1.15)
+    pos_max = max(3.0, max((v for _, v, _ in rows if v > 0), default=3.0) * 1.15)
+    x0 = plot_left + pw * (neg_max / (neg_max + pos_max))
+
+    def X(val: float) -> float:
+        return x0 + (val / (pos_max if val >= 0 else neg_max)) * ((w - right - x0) if val >= 0 else (x0 - plot_left))
+
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Next-night sleep stress shift by daytime factor">',
+        f'<text class="svg-muted" x="{x0:.1f}" y="15" font-size="12" text-anchor="middle">\u2190 calmer \u00b7 more wired \u2192</text>',
+        f'<line class="svg-axis" x1="{x0:.1f}" y1="{top}" x2="{x0:.1f}" y2="{h - bottom}"/>',
+    ]
+    for i, (lab, v, cls) in enumerate(rows):
+        yc = top + i * row_h + row_h / 2
+        xv = X(v)
+        parts.append(f'<text class="svg-label" x="{label_x}" y="{yc + 4:.1f}" font-size="12" text-anchor="end">{esc(lab)}</text>')
+        parts.append(f'<rect class="{cls}" x="{min(x0, xv):.1f}" y="{yc - 7:.1f}" width="{max(abs(xv - x0), 3):.1f}" height="14" rx="3" opacity="0.88"/>')
+        lx = xv + 5 if v >= 0 else xv - 5
+        anc = "start" if v >= 0 else "end"
+        parts.append(f'<text class="svg-muted" x="{lx:.1f}" y="{yc + 4:.1f}" font-size="12" font-weight="600" text-anchor="{anc}">{v:+.1f}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_travel_clean(curve: list[dict]) -> str:
+    pts = []
+    for c in curve or []:
+        k = _num(c.get("k"))
+        hv = _num(c.get("hrv"))
+        if k is not None and 0 <= int(k) <= 5 and hv is not None:
+            pts.append((int(k), hv))
+    if len(pts) < 3:
+        return ""
+    pts.sort(key=lambda t: t[0])
+    w, h = 360, 144
+    left, right, top, bottom = 36, 18, 24, 28
+    pw, ph = w - left - right, h - top - bottom
+    vals = [p[1] for p in pts] + [0.0]
+    y_lo, y_hi = min(vals) - 1.8, max(vals) + 2.0
+    k_min, k_max = pts[0][0], pts[-1][0]
+    X = lambda k: left + pw * (k - k_min) / max(k_max - k_min, 1)
+    Y = lambda v: top + ph * (1.0 - (v - y_lo) / max(y_hi - y_lo, 1.0))
+
+    y0 = Y(0.0)
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Overnight HRV recovery over first 5 nights home">',
+        f'<text class="svg-muted" x="{left}" y="15" font-size="12">Overnight HRV vs pre-trip normal (ms)</text>',
+        f'<line class="svg-grid-dash" x1="{left}" y1="{y0:.1f}" x2="{w - right}" y2="{y0:.1f}"/>',
+        f'<text class="svg-muted" x="{left + 4}" y="{y0 - 6:.1f}" font-size="12" text-anchor="start">pre-trip normal</text>',
+    ]
+    poly = " ".join(f"{X(k):.1f},{Y(hv):.1f}" for k, hv in pts)
+    parts.append(f'<polyline class="svg-line-accent" points="{poly}" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>')
+    for k, hv in pts:
+        cx, cy = X(k), Y(hv)
+        cls = "svg-good" if hv >= -1.0 else "svg-amber"
+        parts.append(f'<circle class="{cls}" cx="{cx:.1f}" cy="{cy:.1f}" r="5"/>')
+        lbl_y = cy + 16 if (k in (0, 2) and hv < -2.0) else cy - 9
+        parts.append(f'<text class="svg-label" x="{cx:.1f}" y="{lbl_y:.1f}" font-size="12" font-weight="600" text-anchor="middle">{hv:+.1f}</text>')
+        klab = "Home" if k == 0 else f"+{k}n"
+        parts.append(f'<text class="svg-muted" x="{cx:.1f}" y="{h - 7}" font-size="12" text-anchor="middle">{klab}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_humidity_bars(dry_pct: float, humid_pct: float) -> str:
+    w, h = 360, 108
+    left, right, top = 128, 52, 24
+    pw = w - left - right
+    hi = max(dry_pct, humid_pct, 5.0) * 1.15
+    rows = [("Dry (<60\u00b0F dew)", dry_pct, "svg-good"), ("Humid (60\u00b0F+)", humid_pct, "svg-amber")]
+    parts = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Second-half heart-rate drift on 40+ min runs">',
+        '<text class="svg-muted" x="8" y="15" font-size="12">2nd-half HR drift on 40+ min runs</text>',
+    ]
+    for i, (lab, v, cls) in enumerate(rows):
+        yc = top + i * 36 + 18
+        bw = max(4.0, pw * (v / hi))
+        parts.append(f'<text class="svg-label" x="{left - 8}" y="{yc + 4:.1f}" font-size="12" text-anchor="end">{esc(lab)}</text>')
+        parts.append(f'<rect class="{cls}" x="{left}" y="{yc - 9:.1f}" width="{bw:.1f}" height="18" rx="4" opacity="0.88"/>')
+        parts.append(f'<text class="svg-label" x="{left + bw + 7:.1f}" y="{yc + 4:.1f}" font-size="12" font-weight="700">{v:.1f}%</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 # ------------------------------------------------------------------ HTML components
 def _conf_chip(conf: str) -> str:
     label = {
@@ -1560,22 +2085,22 @@ def _lede(f: Finding) -> str:
 
 def _finding_card(f: Finding, show_module: bool = True, include_chart: bool = True, compact: bool = False) -> str:
     dir_cls = f"dir-{f.direction}" if f.direction in ("good", "bad", "neutral") else "dir-neutral"
-    mod_tag = f'<span class="mod-pill">{esc(MODULE_LABELS.get(f.module, f.module))}</span>' if show_module else ""
+    mod_tag = f'<span class="mod-pill">{esc_vis(MODULE_LABELS.get(f.module, f.module))}</span>' if show_module else ""
     chips = f'<div class="card-meta">{mod_tag}{_conf_chip(f.confidence)}{_n_badge(f)}</div>'
     ch = chart_for(f) if include_chart else ""
     lede = _lede(f)
     full = _clean_text(f.text)
-    stats_html = (f'<details class="num-details"><summary>Full stats</summary><p class="full-text">{esc(full)}</p></details>'
+    stats_html = (f'<details class="num-details"><summary>See the numbers</summary><p class="full-text">{esc_vis(full)}</p></details>'
                   if full and full != lede else "")
     det_html = ""
     if f.details:
-        items = "".join(f"<li>{esc(d)}</li>" for d in f.details[:40])
-        det_html = f'<details class="num-details"><summary>Numbers ({len(f.details)})</summary><ul class="num-list">{items}</ul></details>'
+        items = "".join(f"<li>{esc_vis(d)}</li>" for d in f.details[:40])
+        det_html = f'<details class="num-details"><summary>Breakdown ({len(f.details)})</summary><ul class="num-list">{items}</ul></details>'
     return (
         f'<article class="card {dir_cls}{" compact" if compact else ""}">'
         f"{chips}"
-        f"<h3>{esc(f.title)}</h3>"
-        f'<p class="lede">{esc(lede)}</p>'
+        f"<h3>{esc_vis(f.extra.get('plain_title') or f.title)}</h3>"
+        f'<p class="lede">{esc_vis(lede)}</p>'
         + (f'<div class="chart">{ch}</div>' if ch else "")
         + stats_html
         + det_html
@@ -1583,7 +2108,87 @@ def _finding_card(f: Finding, show_module: bool = True, include_chart: bool = Tr
     )
 
 
-def _render_hero_today(df: pd.DataFrame, rec_ctx: dict | None) -> str:
+def _vital_range_row(m: dict) -> str:
+    lab = _clean_text(m.get("label") or m.get("key"))
+    if m.get("key") == "hrv":
+        lab = "Overnight HRV"
+    unit = _clean_text(m.get("unit"))
+    val = _num(m.get("value"))
+    usual = _num(m.get("usual"))
+    p10 = _num(m.get("p10"))
+    p90 = _num(m.get("p90"))
+    status = _clean_text(m.get("status")).lower()
+    scls = status if status in ("better", "normal", "off") else "normal"
+    slabel = {"better": "Strong", "normal": "Normal", "off": "Off"}.get(scls, "Normal")
+    nd = 1 if (unit in ("h", "/min") or m.get("key") in ("in_bed_h", "resp_avg")) else 0
+    u_sp = (" " + unit) if (unit and not unit.startswith("/")) else unit
+    val_s = _fmt(val, nd, u_sp)
+    usu_s = _fmt(usual, nd, u_sp)
+
+    bar_html = ""
+    if val is not None and p10 is not None and p90 is not None and p90 > p10:
+        span = p90 - p10
+        lo = min(p10 - span * 0.45, val - span * 0.12)
+        hi = max(p90 + span * 0.45, val + span * 0.12)
+        denom = max(hi - lo, 1e-6)
+        pct = lambda x: max(2.0, min(98.0, 100.0 * (x - lo) / denom))
+        b_left = pct(p10)
+        b_width = max(4.0, pct(p90) - b_left)
+        v_pos = pct(val)
+        u_pos = pct(usual) if usual is not None else None
+        tick = f'<span class="vbar-usual" style="left:{u_pos:.1f}%"></span>' if u_pos is not None else ""
+        bar_html = (
+            '<div class="vbar-track">'
+            f'<span class="vbar-band" style="left:{b_left:.1f}%;width:{b_width:.1f}%"></span>'
+            f"{tick}"
+            f'<span class="vbar-dot dot-{scls}" style="left:{v_pos:.1f}%"></span>'
+            "</div>"
+        )
+    norm_txt = (
+        f"Usual {usu_s} (normal {_fmt(p10, nd)}{EN_DASH}{_fmt(p90, nd)}{u_sp})"
+        if (p10 is not None and p90 is not None)
+        else f"Usual {usu_s}"
+    )
+    return (
+        '<div class="vital-row">'
+        '<div class="vital-top">'
+        f'<span class="vital-lab">{esc(lab)}</span>'
+        '<span class="vital-right">'
+        f'<strong class="vital-val">{esc(val_s)}</strong>'
+        f'<span class="vital-badge badge-{scls}">{esc(slabel)}</span>'
+        "</span></div>"
+        f"{bar_html}"
+        f'<div class="vital-sub">{esc(norm_txt)}</div>'
+        "</div>"
+    )
+
+
+def _today_action_text(today: dict, sick_info: dict, train_ctx: dict | None, rhythm_ctx: dict | None) -> str:
+    plan_today = ((train_ctx or {}).get("plan") or {}).get("today") or {}
+    do_txt = _clean_text(plan_today.get("do"))
+    if do_txt:
+        do_txt = re.sub(r"\bsick check reads LIKELY\b", "morning check flags strain", do_txt)
+        do_txt = re.sub(r"\bsick check reads WATCH\b", "morning check reads watch", do_txt)
+        do_txt = re.sub(r"\b(?:is|reads)\s+CLEAR\b", "is clear", do_txt)
+        do_txt = re.sub(r"\bif CLEAR\b", "if clear", do_txt)
+        do_txt = _humanize_visible(do_txt)
+    else:
+        tonight = [t for t in (today.get("tonight") or []) if _clean_text(t)]
+        do_txt = _humanize_visible(" ".join(tonight[:2])) if tonight else _humanize_visible(sick_info.get("advice"))
+    bed = ((rhythm_ctx or {}).get("targets") or {}).get("bed")
+    if bed and "lights-out" not in do_txt.lower() and "lights out" not in do_txt.lower():
+        do_txt = f"{do_txt.rstrip('.')} Aim for lights out by {_fmt_clock_12h(bed)}."
+    elif bed:
+        do_txt = do_txt.replace("early lights-out", f"lights out by {_fmt_clock_12h(bed)}")
+    return do_txt
+
+
+def _render_hero_today(
+    df: pd.DataFrame,
+    rec_ctx: dict | None,
+    train_ctx: dict | None = None,
+    rhythm_ctx: dict | None = None,
+) -> str:
     today = (rec_ctx or {}).get("today") if isinstance(rec_ctx, dict) else None
     if not isinstance(today, dict) or not today.get("metrics"):
         today = _fallback_today(df)
@@ -1591,104 +2196,79 @@ def _render_hero_today(df: pd.DataFrame, rec_ctx: dict | None) -> str:
     band = _clean_text(today.get("band"))
     bcls = _band_class(band)
     debt = _num(today.get("debt"))
-    trend = _num(today.get("trend_7d"))
     ntc = _num(today.get("nights_to_clear"))
+    off_n = today.get("last_night_off")
     date_str = _fmt_date(today.get("date"))
-    verdict = _band_verdict(today)
+    sick_info = _parse_sick_text(today.get("sick"))
 
-    # Trend chip
-    trend_html = ""
-    if trend is not None:
-        if abs(trend) < 1.0:
-            trend_html = '<span class="stat-pill neutral">&#8594; steady vs 7d ago</span>'
-        elif trend < 0:
-            trend_html = f'<span class="stat-pill good">&#8595; {abs(trend):.0f} vs 7d ago</span>'
-        else:
-            trend_html = f'<span class="stat-pill bad">&#8593; {trend:.0f} vs 7d ago</span>'
+    # Status-first headline
+    if sick_info["level"] == "likely":
+        headline = "Take it easy today"
+    elif band == "depleted":
+        headline = "Prioritize rest today"
+    elif band == "strained" or sick_info["level"] == "watch":
+        headline = "Go easy today"
+    elif band == "recovered":
+        headline = "Ready for full training"
+    elif band == "fine":
+        headline = "Steady day ahead"
+    else:
+        headline = "Last night's snapshot" if is_fb else "Today's check-in"
 
-    ntc_html = ""
+    # Muted status badges
+    pills: list[str] = []
+    badge_bits = []
+    if sick_info["label"]:
+        badge_bits.append(sick_info["label"])
+    if off_n is not None and int(off_n) > 0:
+        badge_bits.append(f"{int(off_n)} of 5 signals off")
+    elif band:
+        badge_bits.append(band.capitalize())
+    if badge_bits:
+        pcls = "warn" if (sick_info["level"] in ("likely", "watch") or bcls in ("strained", "depleted")) else "good"
+        pills.append(f'<span class="stat-pill {pcls}">{esc(" \u00b7 ".join(badge_bits))}</span>')
     if ntc is not None:
         if ntc <= 0:
-            ntc_html = '<span class="stat-pill good">Clear</span>'
+            pills.append('<span class="stat-pill good">Recovered</span>')
         else:
             n_int = int(round(ntc))
-            ntc_html = f'<span class="stat-pill neutral">~{n_int} {"night" if n_int == 1 else "nights"} to clear</span>'
+            pills.append(f'<span class="stat-pill neutral">~{n_int} {"night" if n_int == 1 else "nights"} to recover</span>')
+    if debt is not None:
+        pills.append(f'<span class="stat-pill neutral">Strain {round(debt):.0f}/100</span>')
 
-    band_title = band.capitalize() if band else ("Last night" if is_fb else "Snapshot")
-    ring = svg_recovery_ring(debt, band)
+    action_txt = _today_action_text(today, sick_info, train_ctx, rhythm_ctx)
+    action_html = (
+        f'<div class="today-action"><div class="eyebrow">Today&#x27;s call</div><p>{esc_vis(action_txt)}</p></div>'
+        if action_txt
+        else ""
+    )
 
-    parts = [
-        '<section id="today" class="sec">',
-        '<div class="hero card">',
-        '<div class="hero-top">',
-        f'<div class="hero-ring">{ring}</div>',
-        '<div class="hero-summary">',
-        f'<div class="eyebrow">TODAY &middot; {esc(date_str)}</div>',
-        f'<div class="band-headline band-text-{esc(bcls)}">{esc(band_title)}</div>',
-        f'<p class="verdict">{esc(verdict)}</p>',
-        f'<div class="hero-pills">{trend_html}{ntc_html}</div>',
-        "</div></div>",
-    ]
+    # 4 clean vital range-bar rows
+    by_key = {m.get("key"): m for m in (today.get("metrics") or []) if m.get("key")}
+    vital_keys = ("hrv", "rhr", "sleep_stress", "in_bed_h")
+    vital_rows = [_vital_range_row(by_key[k]) for k in vital_keys if k in by_key]
+    if not vital_rows:
+        vital_rows = [_vital_range_row(m) for m in (today.get("metrics") or [])[:4]]
+    vitals_html = f'<div class="vital-list">{"".join(vital_rows)}</div>' if vital_rows else ""
 
-    # Sick check banner if present
-    sick = _clean_text(today.get("sick"))
-    if sick:
-        parts.append(f'<div class="callout callout-amber"><strong>Health check</strong><span>{esc(sick)}</span></div>')
-
-    # Calendar + tags context strip
+    # Calendar context (avoid contradicting Training's late-evening check)
     cal_line = _clean_text(today.get("calendar"))
-    raw_tags = _clean_text(today.get("tags"))
-    tags = [t.strip() for t in re.split(r"[;,]", raw_tags) if t.strip()]
-    if cal_line or tags:
-        ctx_bits = []
-        if cal_line:
-            ctx_bits.append(f'<span class="ctx-cal">{esc(cal_line)}</span>')
-        for t in tags:
-            ctx_bits.append(f'<span class="tag-pill">{esc(t)}</span>')
-        parts.append(f'<div class="ctx-strip">{"".join(ctx_bits)}</div>')
+    cal_note_train = _clean_text(((train_ctx or {}).get("plan") or {}).get("calendar_note")).lower()
+    if cal_line and "no late-evening events" in cal_note_train:
+        cal_line = re.sub(r"\s*\(evening event scheduled\)", "", cal_line).strip()
+    cal_html = f'<div class="ctx-strip"><span class="ctx-cal">{esc_vis(cal_line)}</span></div>' if cal_line else ""
 
-    # Metrics grid
-    metrics = today.get("metrics") or []
-    if metrics:
-        parts.append('<div class="metric-grid">')
-        for m in metrics:
-            lab = _clean_text(m.get("label") or m.get("key"))
-            unit = _clean_text(m.get("unit"))
-            val = _num(m.get("value"))
-            usual = _num(m.get("usual"))
-            status = _clean_text(m.get("status")).lower()
-            scls = status if status in ("better", "normal", "off") else "normal"
-            nd = 1 if (unit in ("h", "/min") or m.get("key") in ("in_bed_h", "resp_avg")) else 0
-            u_sp = (" " + unit) if (unit and not unit.startswith("/")) else unit
-            val_s = _fmt(val, nd, u_sp)
-            usu_s = _fmt(usual, nd, u_sp)
-            parts.append(
-                f'<div class="metric-tile">'
-                f'<div class="metric-head"><span class="dot dot-{scls}" aria-hidden="true"></span><span class="metric-lab">{esc(lab)}</span></div>'
-                f'<div class="metric-val">{esc(val_s)}</div>'
-                f'<div class="metric-usu">usual {esc(usu_s)}</div>'
-                f"</div>"
-            )
-        parts.append("</div>")
-
-    # Drivers
-    drivers = [d for d in (today.get("drivers") or []) if _clean_text(d)]
-    if drivers:
-        parts.append('<div class="hero-block"><div class="subhead">What&#x27;s driving it</div><ul class="clean-list">')
-        for d in drivers[:5]:
-            parts.append(f"<li>{esc(d)}</li>")
-        parts.append("</ul></div>")
-
-    # Tonight actions
-    tonight = [t for t in (today.get("tonight") or []) if _clean_text(t)]
-    if tonight:
-        parts.append('<div class="hero-block tonight-box"><div class="subhead">Tonight</div><ul class="action-list">')
-        for a in tonight[:5]:
-            parts.append(f"<li>{esc(a)}</li>")
-        parts.append("</ul></div>")
-
-    parts.append("</div></section>")
-    return "".join(parts)
+    return (
+        '<section id="today" class="sec">'
+        '<div class="hero card">'
+        f'<div class="eyebrow">TODAY &middot; {esc(date_str)}</div>'
+        f'<h1 class="hero-headline band-text-{esc(bcls)}">{esc(headline)}</h1>'
+        f'<div class="hero-pills">{"".join(pills)}</div>'
+        f"{action_html}"
+        f"{vitals_html}"
+        f"{cal_html}"
+        "</div></section>"
+    )
 
 
 def _render_sparklines(df: pd.DataFrame) -> str:
@@ -2078,84 +2658,601 @@ def _render_questions_and_coverage(df: pd.DataFrame, ctx: dict, cov: pd.DataFram
     )
 
 
+# ------------------------------------------------------------------ Phone-first 4-section IA
+def _render_week_and_month(
+    df: pd.DataFrame,
+    findings: list[Finding],
+    rec_ctx: dict | None,
+    train_ctx: dict | None,
+    rhythm_ctx: dict | None,
+) -> str:
+    by_id = {f.id: f for f in findings}
+    today = (rec_ctx or {}).get("today") or {}
+    head = (train_ctx or {}).get("headline") or {}
+    plan_ctx = (train_ctx or {}).get("plan") or {}
+    weeks = (plan_ctx.get("plan") or {}).get("weeks") or []
+
+    story_bits: list[str] = []
+    rec_30 = by_id.get("rec_last30")
+    avg_debt = None
+    if rec_30:
+        m_avg = re.search(r"averaged ([\d.]+)/100", rec_30.text)
+        if m_avg:
+            avg_debt = float(m_avg.group(1))
+    off_n = today.get("last_night_off")
+    if avg_debt is not None and off_n:
+        story_bits.append(f"Over the last 30 nights your recovery strain averaged {avg_debt:.0f}/100; last night spiked with {int(off_n)} of 5 signals off.")
+    elif avg_debt is not None:
+        story_bits.append(f"Over the last 30 nights your recovery strain averaged {avg_debt:.0f}/100.")
+    base_mi = _num(head.get("last4_mean")) or _num(plan_ctx.get("base_miles"))
+    cur_mi = _num(head.get("current_week_miles_so_far"))
+    mean_26 = _num(head.get("mean_weekly_miles"))
+    if base_mi is not None and cur_mi is not None:
+        mean_bit = f" (vs {mean_26:.1f} mi/wk 6-month avg)" if mean_26 is not None else ""
+        story_bits.append(f"Your 4-week running base sits at {base_mi:.1f} mi/wk{mean_bit} with {cur_mi:.1f} mi already logged this week.")
+    if weeks:
+        ds = weeks[0].get("days") or []
+        cond = next((d for d in ds if "conditional" in str(d.get("label") or "").lower()), None)
+        if cond:
+            story_bits.append(f"Because today flags strain, the rest of the week shifts to rest with an optional {_fmt(cond.get('miles'), 1)} mi easy run {cond.get('dow')} if morning recovery clears.")
+        else:
+            story_bits.append(f"This week targets {_fmt(weeks[0].get('target_miles'), 1)} miles total.")
+    story_html = f'<p class="week-story">{esc_vis(" ".join(story_bits))}</p>' if story_bits else ""
+
+    strip_html = ""
+    if df is not None and len(df):
+        end_dt = pd.Timestamp(df["date"].max())
+        last14 = df[df["date"] > end_dt - pd.Timedelta(days=14)].copy()
+        clean_mask = df["clean_home"].astype(bool) if "clean_home" in df else pd.Series(True, index=df.index)
+        base = df[clean_mask & (df["date"] > end_dt - pd.Timedelta(days=365))]
+        if len(base) < 30:
+            base = df[clean_mask]
+        dates = last14["date"].dt.strftime("%Y-%m-%d").tolist()
+        rows = []
+        for col, label, unit, hi_good, nd in (
+            ("hrv", "Overnight HRV", " ms", True, 0),
+            ("rhr", "Resting HR", " bpm", False, 0),
+            ("sleep_stress", "Sleep stress", "", False, 0),
+        ):
+            if col not in df:
+                continue
+            vals = [_num(v) for v in last14[col].tolist()]
+            valid = [v for v in vals if v is not None]
+            latest = valid[-1] if valid else None
+            s = base[col].dropna() if col in base else pd.Series(dtype=float)
+            p10 = _num(s.quantile(0.10)) if len(s) >= 10 else None
+            med = _num(s.median()) if len(s) >= 5 else None
+            p90 = _num(s.quantile(0.90)) if len(s) >= 10 else None
+            svg = svg_sparkline_14d(dates, vals, p10, med, p90, label, unit, hi_good=hi_good, nd=nd)
+            rng_txt = f"usual {_fmt(p10, nd)}{EN_DASH}{_fmt(p90, nd)}{unit}" if (p10 is not None and p90 is not None) else ""
+            rows.append(
+                '<div class="strip-row">'
+                f'<div class="strip-meta"><span class="strip-lab">{esc(label)}</span><span class="strip-rng">{esc(rng_txt)}</span></div>'
+                f'<div class="strip-chart">{svg}</div>'
+                f'<div class="strip-val">{esc(_fmt(latest, nd, unit))}</div>'
+                "</div>"
+            )
+        if rows:
+            strip_html = (
+                '<div class="card">'
+                '<div class="card-head-row"><div class="chart-title">Last 14 nights</div><span class="sec-note">Shaded band = your usual range</span></div>'
+                f'<div class="strip-list">{"".join(rows)}</div>'
+                "</div>"
+            )
+
+    week_strip_html = ""
+    if weeks:
+        ds = weeks[0].get("days") or []
+        pills = []
+        for d in ds:
+            t = str(d.get("type") or "")
+            mi = _num(d.get("miles")) or 0.0
+            lbl = str(d.get("label") or "").lower()
+            if t == "done":
+                sub, pcls = f"{mi:.1f}\u2713", "wp-done"
+            elif mi > 0:
+                sub = f"{mi:.1f}?" if "conditional" in lbl else f"{mi:.1f} mi"
+                pcls = "wp-plan"
+            else:
+                sub, pcls = "Rest", "wp-rest"
+            pills.append(f'<div class="week-pill {pcls}"><span class="wp-day">{esc(d.get("dow"))}</span><span class="wp-val">{esc(sub)}</span></div>')
+
+        tg = plan_ctx.get("targets") or {}
+        rt_bed = ((rhythm_ctx or {}).get("targets") or {}).get("bed")
+        tgt_bits = []
+        if tg.get("easy_hr_cap"):
+            tgt_bits.append(f"Easy HR \u2264 {tg['easy_hr_cap']} bpm")
+        if tg.get("easy_pace"):
+            tgt_bits.append(str(tg["easy_pace"]))
+        if rt_bed:
+            tgt_bits.append(f"Lights out {_fmt_clock_12h(rt_bed)}")
+        tgt_html = f'<div class="week-targets">{esc(" \u00b7 ".join(tgt_bits))}</div>' if tgt_bits else ""
+
+        plan_det = _rt.render_plan_details(train_ctx)
+        drawer_html = (
+            '<details class="mod-drawer" style="margin-top:10px">'
+            '<summary><span class="drawer-title">View 12-week training plan</span>'
+            f'<span class="drawer-count">{len(weeks)} weeks</span></summary>'
+            f'<div class="drawer-body">{plan_det}</div>'
+            "</details>"
+        ) if plan_det else ""
+
+        week_strip_html = (
+            '<div class="card">'
+            f'<div class="card-head-row"><div class="chart-title">This week</div><span class="sec-note">{_fmt(weeks[0].get("target_miles"), 1)} mi planned</span></div>'
+            f'<div class="week-pills">{"".join(pills)}</div>'
+            f"{tgt_html}"
+            "</div>"
+            f"{drawer_html}"
+        )
+
+    cal_svg = svg_calendar_12w(df, "score", weeks=12)
+    cal_html = (
+        '<div class="card">'
+        '<div class="card-head-row"><div class="chart-title">12-week sleep rhythm</div><span class="sec-note">Sleep score</span></div>'
+        f"{cal_svg}"
+        "</div>"
+    ) if cal_svg else ""
+
+    if not any((story_html, strip_html, week_strip_html, cal_html)):
+        return ""
+    return (
+        '<section id="week" class="sec">'
+        '<div class="sec-head"><h2>Your week &amp; month</h2></div>'
+        f"{story_html}"
+        f'<div class="week-desktop-grid"><div class="week-left">{strip_html}{week_strip_html}</div><div class="week-right">{cal_html}</div></div>'
+        "</section>"
+    )
+
+
+def _insight_card(
+    kicker: str,
+    headline: str,
+    story: str,
+    svg_html: str,
+    action: str,
+    primary_f: Finding | None = None,
+    extra_fs: list[Finding] | None = None,
+) -> str:
+    num_parts: list[str] = []
+    seen_ids: set[str] = set()
+    for f in ([primary_f] if primary_f else []) + list(extra_fs or []):
+        if f is None or f.id in seen_ids:
+            continue
+        seen_ids.add(f.id)
+        num_parts.append(f'<p class="full-text">{esc_vis(f.text)}</p>')
+        if f.details:
+            items = "".join(f"<li>{esc_vis(d)}</li>" for d in f.details[:12])
+            num_parts.append(f'<ul class="num-list">{items}</ul>')
+    num_html = (
+        f'<details class="num-details"><summary>See the numbers</summary><div class="num-box">{"".join(num_parts)}</div></details>'
+        if num_parts
+        else ""
+    )
+    return (
+        '<article class="card insight-card">'
+        f'<div class="ins-kicker">{esc(kicker)}</div>'
+        f"<h3>{esc_vis(headline)}</h3>"
+        + (f'<p class="ins-story">{esc_vis(story)}</p>' if story else "")
+        + (f'<div class="chart">{svg_html}</div>' if svg_html else "")
+        + (f'<div class="ins-action"><strong>Do this:</strong> {esc_vis(action)}</div>' if action else "")
+        + num_html
+        + "</article>"
+    )
+
+
+def _build_humidity_card(by_id: dict[str, Finding]) -> str:
+    f = by_id.get("wx_run_decoupling")
+    if not f:
+        return ""
+    m = re.search(r"raw ([\d.]+)% vs ([\d.]+)%", f.text)
+    if not m:
+        return ""
+    hi, lo = float(m.group(1)), float(m.group(2))
+    svg = svg_humidity_bars(lo, hi)
+    headline = f.extra.get("headline") or _lede(f)
+    story = f.extra.get("story") or ""
+    action = f.extra.get("action") or "Pace humid summer mornings by heart rate and start early."
+    return _insight_card("Summer humidity", headline, story, svg, action, f)
+
+
+def _render_insights(df: pd.DataFrame, findings: list[Finding], ctx: dict) -> tuple[str, str]:
+    """Return (insights_section_html, seasonal_offseason_card_html)."""
+    return _render_legacy_insights(df, findings, ctx)
+
+
+def _render_legacy_insights(df: pd.DataFrame, findings: list[Finding], ctx: dict) -> tuple[str, str]:
+    """Return (insights_section_html, seasonal_offseason_card_html)."""
+    by_id = {f.id: f for f in findings}
+    rhythm_ctx = _ctx_ok(ctx, "rhythm")
+    train_ctx = _ctx_ok(ctx, "training")
+    travel_ctx = _ctx_ok(ctx, "travel")
+    cal_ctx = _ctx_ok(ctx, "calendar_load")
+
+    cards: list[str] = []
+
+    # 1. Weekend rhythm & long runs
+    f_rhy = by_id.get("rhythm_dow_effects")
+    if f_rhy and rhythm_ctx and rhythm_ctx.get("dow"):
+        svg = svg_week_lollipop(rhythm_ctx["dow"])
+        cards.append(_insight_card(
+            "Weekly rhythm",
+            f_rhy.extra.get("headline") or _lede(f_rhy),
+            f_rhy.extra.get("story") or "",
+            svg,
+            f_rhy.extra.get("action") or "Schedule long runs before your best sleep night and protect your weakest night.",
+            f_rhy,
+            [by_id.get("train_long")] if by_id.get("train_long") else [],
+        ))
+
+    # 2. Bedtime cliff & late plans
+    f_bed = by_id.get("thr_bed_h18_score")
+    if f_bed:
+        bins = (f_bed.chart or {}).get("bins") or []
+        sm = re.search(r"above it ([+-][\d.]+) pts", f_bed.text)
+        bm = re.search(r"bends at about (\d\d:\d\d)", f_bed.text)
+        slope_hi = abs(float(sm.group(1))) if sm else 7.4
+        bend_hhmm = bm.group(1) if bm else ""
+        svg = svg_bedtime_cliff(bins, slope_hi=slope_hi, bend_hhmm=bend_hhmm)
+        cards.append(_insight_card(
+            "Bedtime cliff",
+            f_bed.extra.get("headline") or _lede(f_bed),
+            f_bed.extra.get("story") or "",
+            svg,
+            f_bed.extra.get("action") or "Set a hard bedtime ceiling and keep runs easy after late evenings.",
+            f_bed,
+            [x for x in (by_id.get("lag_very_late_bed"), by_id.get("cal_late")) if x],
+        ))
+
+    # 3. Long-run threshold & 48-hour rebound
+    f_rec = by_id.get("train_recovery")
+    if f_rec and train_ctx and train_ctx.get("recovery"):
+        svg = svg_run_rebound_steps(train_ctx["recovery"])
+        cards.append(_insight_card(
+            "Run recovery",
+            f_rec.extra.get("headline") or _lede(f_rec),
+            f_rec.extra.get("story") or "",
+            svg,
+            f_rec.extra.get("action") or "Follow long runs with rest or an easy shakeout, and finish runs before 6 PM.",
+            f_rec,
+            [x for x in (by_id.get("lag_long_run"), by_id.get("lag_evening_run")) if x],
+        ))
+
+    # 4. Running pattern & 80/20 intensity
+    f_vol = by_id.get("train_volume")
+    if f_vol and train_ctx:
+        plan_wks = ((train_ctx.get("plan") or {}).get("plan") or {}).get("weeks") or []
+        svg_m = svg_16w_miles(train_ctx.get("weekly") or [], plan_wks)
+        prim = (train_ctx.get("intensity") or {}).get("primary_hr_ok") or {}
+        e_p, s_p, h_p = _num(prim.get("easy_share_pct")), _num(prim.get("steady_share_pct")), _num(prim.get("hard_share_pct"))
+        svg_i = svg_80_20_bar(e_p, s_p, h_p) if (e_p is not None and s_p is not None and h_p is not None) else ""
+        cards.append(_insight_card(
+            "Training mix",
+            f_vol.extra.get("headline") or _lede(f_vol),
+            f_vol.extra.get("story") or "",
+            svg_m + svg_i,
+            f_vol.extra.get("action") or "Slow easy days into your aerobic zone and cap weekly mileage jumps at 10%.",
+            f_vol,
+            [x for x in (by_id.get("train_intensity"), by_id.get("train_vo2")) if x],
+        ))
+
+    # 5. Daytime stress vs calendar load
+    f_hs = by_id.get("lag_high_day_stress")
+    if f_hs:
+        stress_rows: list[tuple[str, float, str]] = []
+        hs_ss = _num(((f_hs.chart or {}).get("cells") or {}).get("1:sleep_stress", [None])[0])
+        if hs_ss is not None:
+            stress_rows.append(("High day stress", hs_ss, "svg-bad"))
+        cal_tbl = (cal_ctx or {}).get("table") or []
+        cal_map = {(r.get("exposure"), r.get("lag"), r.get("outcome")): _num(r.get("diff")) for r in cal_tbl}
+        for exp, lbl, cls in (
+            ("late", "Late 8p+ plan", "svg-amber"),
+            ("busy_day", "Busy day (3+h)", "svg-neutral"),
+            ("social", "Social day", "svg-accent"),
+            ("work", "Work meetings", "svg-neutral"),
+            ("build", "Build / meetup", "svg-good"),
+        ):
+            v = cal_map.get((exp, 1, "sleep_stress_dev"))
+            if v is not None:
+                stress_rows.append((lbl, v, cls))
+        svg = svg_stress_diverging(stress_rows[:5])
+        cards.append(_insight_card(
+            "Stress & calendar",
+            f_hs.extra.get("headline") or _lede(f_hs),
+            f_hs.extra.get("story") or "",
+            svg,
+            f_hs.extra.get("action") or "Check late-afternoon Garmin stress; wind down early when it runs hot.",
+            f_hs,
+            [x for x in (by_id.get("cal_social"), by_id.get("cal_work"), by_id.get("cal_three_plus")) if x],
+        ))
+
+    # 6. Travel hangover
+    f_trv = by_id.get("travel_post_overall")
+    if f_trv and travel_ctx and travel_ctx.get("curve"):
+        svg = svg_travel_clean(travel_ctx["curve"])
+        cards.append(_insight_card(
+            "Travel rebound",
+            f_trv.extra.get("headline") or _lede(f_trv),
+            f_trv.extra.get("story") or "",
+            svg,
+            f_trv.extra.get("action") or "Schedule easy recovery days after multi-timezone trips before resuming quality workouts.",
+            f_trv,
+            [x for x in (by_id.get("travel_during"), by_id.get("travel_kind_long_haul"), by_id.get("travel_rebound")) if x],
+        ))
+
+    # 7. Summer humidity (elevate May-Sep, tuck into Details Oct-Apr)
+    hum_card = _build_humidity_card(by_id)
+    end_month = pd.Timestamp(df["date"].max()).month if (df is not None and len(df)) else 1
+    seasonal_offseason = ""
+    if hum_card:
+        if 5 <= end_month <= 9:
+            cards.append(hum_card)
+        else:
+            seasonal_offseason = hum_card
+
+    if not cards:
+        return "", seasonal_offseason
+    n_days = len(df) if df is not None else 0
+    note = f"Patterns across {n_days:,} days of your data" if n_days else "Patterns from your data"
+    html_sec = (
+        '<section id="insights" class="sec">'
+        f'<div class="sec-head"><h2>Personal insights</h2><span class="sec-note">{esc(note)}</span></div>'
+        f'<div class="insights-grid">{"".join(cards)}</div>'
+        "</section>"
+    )
+    return html_sec, seasonal_offseason
+
+
+def _render_questions_card(df: pd.DataFrame, ctx: dict) -> str:
+    qs = _safe_questions(df, ctx)[:3]
+    if not qs:
+        return ""
+    q_html = "".join(f"<li>{esc_vis(q)}</li>" for q in qs)
+    return (
+        '<section id="questions" class="sec">'
+        '<div class="card questions-card">'
+        '<div class="eyebrow">To sharpen the next scan</div>'
+        f'<ul class="q-list" style="margin-top:8px">{q_html}</ul>'
+        "</div></section>"
+    )
+
+
+_CAL_CAVEAT = "Caveat: a calendar only reflects events that were recorded on it."
+
+
+def _render_details_section(
+    df: pd.DataFrame,
+    findings: list[Finding],
+    ctx: dict,
+    cov: pd.DataFrame | None,
+    seasonal_humidity_card: str = "",
+) -> str:
+    drawers: list[str] = []
+
+    if seasonal_humidity_card:
+        drawers.append(
+            '<details class="mod-drawer">'
+            '<summary><span class="drawer-title">Seasonal insight (May\u2013Sep): summer humidity</span>'
+            '<span class="drawer-count">1 insight</span></summary>'
+            f'<div class="drawer-body">{seasonal_humidity_card}</div>'
+            "</details>"
+        )
+
+    fit_ctx = _ctx_ok(ctx, "fitness")
+    rec_ctx = _ctx_ok(ctx, "recovery")
+    vo2_now = _canonical_vo2(ctx)
+    fit_parts: list[str] = []
+    if vo2_now is not None:
+        fit_parts.append(f'<p class="drawer-note">Current watch-estimated VO2max: <strong>{vo2_now:.0f}</strong> (Garmin model estimate, not a lab test).</p>')
+    if fit_ctx and fit_ctx.get("vo2"):
+        vsvg = svg_vo2_line(fit_ctx["vo2"])
+        if vsvg:
+            fit_parts.append(f'<div class="card chart-card"><div class="chart-title">VO2max trend</div><div class="chart">{vsvg}</div></div>')
+    if fit_ctx and fit_ctx.get("weekly"):
+        wsvg = svg_weekly_miles(fit_ctx["weekly"])
+        if wsvg:
+            fit_parts.append(f'<div class="card chart-card"><div class="chart-title">Weekly mileage (52 weeks)</div><div class="chart">{wsvg}</div></div>')
+    if rec_ctx and rec_ctx.get("series"):
+        dsvg = svg_recovery_debt(rec_ctx["series"])
+        if dsvg:
+            fit_parts.append(f'<div class="card chart-card"><div class="chart-title">120-night recovery strain</div><div class="chart">{dsvg}</div></div>')
+    reg_fs = [f for f in findings if f.module == "regimes" and f.confidence != "null"]
+    for f in reg_fs:
+        fit_parts.append(_finding_card(f, show_module=False, include_chart=True, compact=True))
+    if fit_parts:
+        y0 = int(pd.Timestamp(df["date"].min()).year) if (df is not None and len(df)) else ""
+        y1 = int(pd.Timestamp(df["date"].max()).year) if (df is not None and len(df)) else ""
+        yr_span = f" ({y0}\u2013{y1})" if (y0 and y1 and y0 != y1) else (f" ({y0})" if y0 else "")
+        drawers.append(
+            '<details class="mod-drawer">'
+            f'<summary><span class="drawer-title">Long-term fitness &amp; regimes{yr_span}</span>'
+            f'<span class="drawer-count">{len(reg_fs) + 3} charts</span></summary>'
+            f'<div class="drawer-body">{"".join(fit_parts)}</div>'
+            "</details>"
+        )
+
+    today = (rec_ctx or {}).get("today") or {}
+    sick_info = _parse_sick_text(today.get("sick"))
+    anom_fs = sorted([f for f in findings if f.module == "anomaly" and f.confidence != "null"], key=lambda f: (0 if f.id == "anom_summary" else 1, -f.rank))
+    hw_parts: list[str] = []
+    if sick_info.get("raw"):
+        hw_parts.append(f'<p class="drawer-note">{esc_vis(sick_info["raw"])}</p>')
+    for f in anom_fs:
+        hw_parts.append(_finding_card(f, show_module=False, include_chart=True, compact=True))
+    if hw_parts:
+        drawers.append(
+            '<details class="mod-drawer">'
+            '<summary><span class="drawer-title">Health watch &amp; episode history</span>'
+            f'<span class="drawer-count">{len(anom_fs)} items</span></summary>'
+            f'<div class="drawer-body">{"".join(hw_parts)}</div>'
+            "</details>"
+        )
+
+    all_mods = DEEPER_MODULES + ("calendar_load", "travel", "rhythm", "weather", "training")
+    stat_drawers: list[str] = []
+    total_stat = 0
+    for mod in all_mods:
+        if mod == "regimes":
+            continue
+        fs = [f for f in findings if f.module == mod and f.confidence != "null" and f.id != "rec_validation"]
+        if not fs:
+            continue
+        fs.sort(key=lambda f: -f.rank)
+        total_stat += len(fs)
+        note = MODULE_NOTES.get(mod, "")
+        body = (f'<p class="drawer-note">{esc_vis(note)}</p>' if note else "") + "".join(
+            _finding_card(f, show_module=False, include_chart=True, compact=True) for f in fs
+        )
+        stat_drawers.append(
+            '<details class="mod-drawer">'
+            f'<summary><span class="drawer-title">{esc(MODULE_LABELS.get(mod, mod))}</span>'
+            f'<span class="drawer-count">{len(fs)}</span></summary>'
+            f'<div class="drawer-body">{body}</div>'
+            "</details>"
+        )
+    if stat_drawers:
+        drawers.append(
+            '<details class="mod-drawer">'
+            '<summary><span class="drawer-title">All statistical findings &amp; deeper patterns</span>'
+            f'<span class="drawer-count">{total_stat} findings</span></summary>'
+            f'<div class="drawer-body">{"".join(stat_drawers)}</div>'
+            "</details>"
+        )
+
+    nulls = [f for f in findings if f.confidence == "null"]
+    if nulls:
+        has_cal_caveat = any(_CAL_CAVEAT in (f.text or "") for f in nulls)
+        items = []
+        for f in nulls:
+            mod = MODULE_LABELS.get(f.module, f.module)
+            txt = (f.text or "").replace(_CAL_CAVEAT, "").strip()
+            items.append(
+                f'<li><span class="null-head"><strong>{esc_vis(f.extra.get("plain_title") or f.title)}</strong> '
+                f'<span class="null-mod">{esc_vis(mod)}</span></span>'
+                f'<span class="null-txt">{esc_vis(txt)}</span></li>'
+            )
+        caveat_html = (
+            '<p class="drawer-note">Calendar caveat: a calendar only reflects events that were recorded on it.</p>'
+            if has_cal_caveat
+            else ""
+        )
+        drawers.append(
+            '<details class="mod-drawer">'
+            '<summary><span class="drawer-title">What we checked &amp; found nothing</span>'
+            f'<span class="drawer-count">{len(nulls)} tested</span></summary>'
+            f'<div class="drawer-body"><p class="drawer-note">Tested with false-discovery control; no reliable effect found.</p>{caveat_html}<ul class="null-list">{"".join(items)}</ul></div>'
+            "</details>"
+        )
+
+    cov_body = ""
+    if cov is not None and len(cov):
+        hdr = "<tr><th>Year</th>" + "".join(f"<th>{esc(c.replace('_', ' '))}</th>" for c in cov.columns) + "</tr>"
+        rows = "".join(
+            "<tr><td>" + esc(str(y)) + "</td>"
+            + "".join(f"<td>{int(v) if not _is_missing(v) else EN_DASH}</td>" for v in r)
+            + "</tr>"
+            for y, r in zip(cov.index, cov.values)
+        )
+        cov_body = f'<div class="table-wrap" style="margin-top:8px"><table class="cov-table"><thead>{hdr}</thead><tbody>{rows}</tbody></table></div>'
+    method_body = (
+        '<p class="drawer-note">Rows are keyed by wake date; daytime exposures on day D are joined to the night ending D+1. '
+        "Comparisons run on clean home nights only, against your own surrounding baseline, with 7-day circular block-bootstrap 95% CIs and Benjamini-Hochberg FDR control. "
+        "Consumer wrist sensors (Garmin sleep staging, score, stress, wrist SpO2, optical running HR) are noisy approximations. Not medical advice.</p>"
+    )
+    drawers.append(
+        '<details class="mod-drawer">'
+        '<summary><span class="drawer-title">Data coverage &amp; method</span>'
+        f'<span class="drawer-count">{len(cov) if cov is not None else 0} years</span></summary>'
+        f'<div class="drawer-body">{method_body}{cov_body}</div>'
+        "</details>"
+    )
+
+    return (
+        '<section id="details" class="sec">'
+        '<div class="sec-head"><h2>Details &amp; numbers</h2><span class="sec-note">Full stats, schedules, and archive drawers</span></div>'
+        f'{"".join(drawers)}'
+        "</section>"
+    )
+
+
 # ------------------------------------------------------------------ CSS
 CSS = """
 :root {
   color-scheme: light dark;
-  --bg: #f5f6f8;
-  --surface: #ffffff;
-  --surface-2: #eff2f6;
-  --ink: #111827;
-  --ink-2: #334155;
-  --muted: #64748b;
-  --line: rgba(15, 23, 42, 0.08);
-  --line-strong: rgba(15, 23, 42, 0.16);
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.045);
+  --bg: #F7F5F0;
+  --surface: #FFFFFF;
+  --surface-2: #EFECE5;
+  --ink: #1C1B19;
+  --ink-2: #3F3D38;
+  --muted: #6B6860;
+  --line: rgba(28, 27, 25, 0.08);
+  --line-strong: rgba(28, 27, 25, 0.16);
+  --shadow: 0 1px 2px rgba(28, 27, 25, 0.04), 0 6px 18px rgba(28, 27, 25, 0.045);
 
-  --good: #15803d;
-  --good-soft: rgba(21, 128, 61, 0.11);
-  --teal: #0f766e;
-  --teal-soft: rgba(15, 118, 110, 0.11);
-  --amber: #b45309;
-  --amber-soft: rgba(180, 83, 9, 0.12);
-  --bad: #be123c;
-  --bad-soft: rgba(190, 18, 60, 0.11);
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.10);
-  --info: #6d28d9;
-  --info-soft: rgba(109, 40, 217, 0.10);
-  --neutral: #64748b;
-  --neutral-soft: rgba(100, 116, 139, 0.12);
+  --good: #2E7D5B;
+  --good-soft: rgba(46, 125, 91, 0.11);
+  --teal: #2E7D5B;
+  --teal-soft: rgba(46, 125, 91, 0.10);
+  --amber: #C87D28;
+  --amber-soft: rgba(200, 125, 40, 0.12);
+  --bad: #C44D4D;
+  --bad-soft: rgba(196, 77, 77, 0.11);
+  --accent: #4A7298;
+  --accent-soft: rgba(74, 114, 152, 0.11);
+  --info: #4A7298;
+  --info-soft: rgba(74, 114, 152, 0.10);
+  --neutral: #6B6860;
+  --neutral-soft: rgba(107, 104, 96, 0.12);
 
-  --band-fill: rgba(37, 99, 235, 0.11);
-  --grid: rgba(15, 23, 42, 0.08);
-  --ring-track: rgba(15, 23, 42, 0.09);
+  --band-fill: rgba(74, 114, 152, 0.13);
+  --grid: rgba(28, 27, 25, 0.08);
+  --ring-track: rgba(28, 27, 25, 0.09);
 
-  --cal-empty: #e6ebf1;
-  --cal-n2: #e11d48;
-  --cal-n1: #fb923c;
-  --cal-0: #cbd5e1;
-  --cal-p1: #34d399;
-  --cal-p2: #059669;
+  --cal-empty: #EAE6DD;
+  --cal-n2: #C44D4D;
+  --cal-n1: #D99B52;
+  --cal-0: #D8D3C8;
+  --cal-p1: #7CB097;
+  --cal-p2: #2E7D5B;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0b0f14;
-    --surface: #131a23;
-    --surface-2: #1b2431;
-    --ink: #eef2f6;
-    --ink-2: #cbd5e1;
-    --muted: #8b9bb0;
-    --line: rgba(226, 232, 240, 0.09);
-    --line-strong: rgba(226, 232, 240, 0.18);
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px rgba(0, 0, 0, 0.25);
+    --bg: #111315;
+    --surface: #191C20;
+    --surface-2: #22262C;
+    --ink: #F2EFE9;
+    --ink-2: #C9C5BC;
+    --muted: #95928A;
+    --line: rgba(242, 239, 233, 0.09);
+    --line-strong: rgba(242, 239, 233, 0.18);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
 
-    --good: #34d399;
-    --good-soft: rgba(52, 211, 153, 0.15);
-    --teal: #2dd4bf;
-    --teal-soft: rgba(45, 212, 191, 0.15);
-    --amber: #fbbf24;
-    --amber-soft: rgba(251, 191, 36, 0.16);
-    --bad: #fb7185;
-    --bad-soft: rgba(251, 113, 133, 0.16);
-    --accent: #60a5fa;
-    --accent-soft: rgba(96, 165, 250, 0.15);
-    --info: #a78bfa;
-    --info-soft: rgba(167, 139, 250, 0.15);
-    --neutral: #94a3b8;
-    --neutral-soft: rgba(148, 163, 184, 0.14);
+    --good: #52B386;
+    --good-soft: rgba(82, 179, 134, 0.15);
+    --teal: #52B386;
+    --teal-soft: rgba(82, 179, 134, 0.14);
+    --amber: #E29D48;
+    --amber-soft: rgba(226, 157, 72, 0.16);
+    --bad: #DF6B6B;
+    --bad-soft: rgba(223, 107, 107, 0.16);
+    --accent: #749FC7;
+    --accent-soft: rgba(116, 159, 199, 0.15);
+    --info: #749FC7;
+    --info-soft: rgba(116, 159, 199, 0.14);
+    --neutral: #95928A;
+    --neutral-soft: rgba(149, 146, 138, 0.14);
 
-    --band-fill: rgba(96, 165, 250, 0.14);
-    --grid: rgba(226, 232, 240, 0.09);
-    --ring-track: rgba(226, 232, 240, 0.10);
+    --band-fill: rgba(116, 159, 199, 0.15);
+    --grid: rgba(242, 239, 233, 0.09);
+    --ring-track: rgba(242, 239, 233, 0.10);
 
-    --cal-empty: #1c2633;
-    --cal-n2: #f43f5e;
-    --cal-n1: #f97316;
-    --cal-0: #334155;
-    --cal-p1: #10b981;
-    --cal-p2: #34d399;
+    --cal-empty: #24282F;
+    --cal-n2: #C44D4D;
+    --cal-n1: #C87D28;
+    --cal-0: #3A3F47;
+    --cal-p1: #3E8B68;
+    --cal-p2: #52B386;
   }
 }
 
@@ -2165,25 +3262,25 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
 }
 
-/* Sticky top bar + horizontal nav */
+/* Sticky top bar + 4-pill nav */
 .topbar {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--line);
 }
 .topbar-inner {
-  max-width: 720px;
+  max-width: 680px;
   margin: 0 auto;
-  padding: 10px 14px 4px;
+  padding: 9px 16px 6px;
 }
 .brand-row {
   display: flex;
@@ -2193,47 +3290,42 @@ body {
   flex-wrap: wrap;
 }
 .wordmark {
+  font-family: ui-serif, "New York", Georgia, serif;
   font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   color: var(--ink);
   display: inline-flex;
   align-items: center;
   gap: 7px;
 }
 .wordmark-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--teal);
+  background: var(--good);
   display: inline-block;
 }
 .freshness {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .nav-scroll {
   display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-  padding: 6px 0 6px;
-  margin: 2px -14px 0;
-  padding-left: 14px;
-  padding-right: 14px;
+  gap: 8px;
+  padding: 6px 0 3px;
 }
-.nav-scroll::-webkit-scrollbar { display: none; }
 .nav-pill {
-  flex: 0 0 auto;
+  flex: 1 1 0;
   display: inline-flex;
   align-items: center;
-  min-height: 40px;
-  padding: 0 13px;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 10px;
   border-radius: 999px;
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ink-2);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -2248,49 +3340,50 @@ body {
 }
 
 main {
-  max-width: 720px;
+  max-width: 680px;
   margin: 0 auto;
-  padding: 14px 14px 64px;
+  padding: 10px 16px 36px;
 }
 .sec {
-  margin-top: 26px;
-  scroll-margin-top: 112px;
+  margin-top: 18px;
+  scroll-margin-top: 98px;
 }
-.sec:first-child { margin-top: 6px; }
+.sec:first-child { margin-top: 4px; }
 .sec-head {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 h2 {
+  font-family: ui-serif, "New York", Georgia, serif;
   margin: 0;
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--ink);
 }
-.sec-note { font-size: 13.5px; color: var(--muted); }
+.sec-note { font-size: 12px; color: var(--muted); }
 h3 {
-  margin: 4px 0 6px;
-  font-size: 16.5px;
-  font-weight: 650;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
+  margin: 2px 0 4px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
-p { margin: 6px 0; color: var(--ink-2); overflow-wrap: anywhere; }
-p.lede { font-size: 16px; line-height: 1.5; color: var(--ink); }
-p.full-text { font-size: 14px; line-height: 1.5; color: var(--ink-2); }
+p { margin: 5px 0; color: var(--ink-2); overflow-wrap: anywhere; }
+p.lede { font-size: 15px; line-height: 1.55; color: var(--ink); }
+p.full-text { font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
 
 /* Cards */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 16px;
-  padding: 16px;
-  margin: 12px 0;
+  padding: 14px 16px;
+  margin: 10px 0;
   box-shadow: var(--shadow);
 }
 .card.dir-good { border-left: 3.5px solid var(--good); }
@@ -2307,7 +3400,7 @@ p.full-text { font-size: 14px; line-height: 1.5; color: var(--ink-2); }
 svg { display: block; width: 100%; height: auto; font-variant-numeric: tabular-nums; }
 
 /* Hero Today */
-.hero { padding: 18px 16px; }
+.hero { padding: 15px 16px; }
 .hero-top {
   display: flex;
   align-items: center;
@@ -2563,15 +3656,15 @@ details.mod-drawer {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
-  margin: 10px 0;
+  margin: 8px 0;
   box-shadow: var(--shadow);
   overflow: hidden;
 }
 details.mod-drawer > summary {
   list-style: none;
   cursor: pointer;
-  min-height: 48px;
-  padding: 10px 16px;
+  min-height: 44px;
+  padding: 8px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2674,6 +3767,7 @@ footer {
 .svg-neutral { fill: var(--neutral); }
 .svg-ep-bad { fill: var(--bad); opacity: 0.16; }
 .svg-ep-neutral { fill: var(--neutral); opacity: 0.15; }
+.svg-shade-amber { fill: var(--amber); opacity: 0.12; }
 
 .zone-recovered { fill: var(--good); opacity: 0.05; }
 .zone-fine { fill: var(--teal); opacity: 0.05; }
@@ -2692,6 +3786,156 @@ rect.cal-p1 { fill: var(--cal-p1); }
 rect.cal-p2 { fill: var(--cal-p2); }
 .cal-away-dot { fill: var(--surface); opacity: 0.85; }
 
+.hero-headline {
+  font-family: ui-serif, "New York", Georgia, serif;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  margin: 4px 0 8px;
+}
+.today-action {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--teal-soft);
+  border: 1px solid color-mix(in srgb, var(--teal) 24%, transparent);
+}
+.today-action .eyebrow { color: var(--teal); margin-bottom: 4px; }
+.today-action p { margin: 0; font-size: 15px; line-height: 1.5; color: var(--ink); }
+.vital-list {
+  margin-top: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vital-row { display: flex; flex-direction: column; gap: 4px; }
+.vital-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.vital-lab { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.vital-right { display: inline-flex; align-items: center; gap: 7px; }
+.vital-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
+.vital-badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
+.badge-better { background: var(--good-soft); color: var(--good); }
+.badge-normal { background: var(--teal-soft); color: var(--teal); }
+.badge-off { background: var(--amber-soft); color: var(--amber); }
+.vbar-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+.vbar-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--teal) 26%, transparent);
+}
+.vbar-usual {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: var(--muted);
+  opacity: 0.6;
+  transform: translateX(-50%);
+}
+.vbar-dot {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  transform: translate(-50%, -50%);
+}
+.vbar-dot.dot-off { background: var(--amber); }
+.vital-sub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stat-pill.warn { background: var(--amber-soft); color: var(--amber); }
+
+/* P1 Week & Month + Insights */
+.card-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.card-head-row .chart-title { margin-bottom: 0; }
+.week-story { font-size: 15px; line-height: 1.55; color: var(--ink-2); margin: 0 0 12px; }
+.strip-list { display: flex; flex-direction: column; gap: 10px; }
+.strip-row { display: grid; grid-template-columns: 96px 1fr 56px; align-items: center; gap: 8px; }
+.strip-meta { display: flex; flex-direction: column; min-width: 0; }
+.strip-lab { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.25; }
+.strip-rng { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.strip-val { font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); text-align: right; white-space: nowrap; }
+.week-pills { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.week-pill {
+  background: var(--surface-2);
+  border-radius: 10px;
+  padding: 7px 3px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wp-done { background: var(--good-soft); color: var(--good); }
+.wp-plan { background: var(--accent-soft); color: var(--accent); }
+.wp-rest { background: var(--surface-2); color: var(--muted); }
+.wp-day { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+.wp-val { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.week-targets { margin-top: 10px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.insights-grid { display: flex; flex-direction: column; gap: 11px; }
+.insight-card { margin: 0; display: flex; flex-direction: column; gap: 4px; padding: 13px 15px; }
+.ins-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ins-kicker { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.ins-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.tag-lead { background: var(--amber-soft); color: var(--amber); }
+.insight-card h3 { margin: 0; font-size: 18px; line-height: 1.28; font-weight: 700; color: var(--ink); }
+.ins-story { margin: 0; font-size: 14.5px; line-height: 1.48; color: var(--ink-2); }
+.ins-action {
+  margin-top: 2px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--teal-soft);
+  font-size: 13.5px;
+  line-height: 1.42;
+  color: var(--ink);
+}
+.ins-action strong { color: var(--teal); }
+.num-box { margin-top: 4px; }
+.questions-card { padding: 14px 16px; }
+details.num-details { margin-top: 0; }
+details.num-details > summary { min-height: 30px; font-size: 13px; }
+.week-desktop-grid { display: flex; flex-direction: column; }
+
+@media (min-width: 900px) {
+  .topbar-inner, main { max-width: 1040px; }
+  .nav-scroll { max-width: 520px; }
+  .week-desktop-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 18px;
+    align-items: start;
+  }
+  .week-left > .card:first-child, .week-right > .card:first-child { margin-top: 0; }
+  .insights-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    align-items: start;
+  }
+}
+
+@media (max-width: 600px) {
+  .iw-table, .iw-table tbody, .iw-table tr, .iw-table td { display: block; width: 100%; }
+  .iw-table thead { display: none; }
+  .iw-table tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .iw-table tr:last-child { border-bottom: none; }
+  .iw-table td { border: none; padding: 2px 0; }
+  .iw-note { min-width: 0; }
+}
 @media (max-width: 420px) {
   .hero-top { gap: 12px; }
   .hero-ring { flex: 0 0 104px; width: 104px; }
@@ -2867,56 +4111,47 @@ def write(
     out_dir: Path | None = None,
     html_name: str | None = None,
     md_name: str | None = None,
-) -> tuple[Path, Path]:
+    write_md: bool = True,
+) -> tuple[Path, Path | None]:
     ctx = ctx if isinstance(ctx, dict) else {}
     prov = prov if isinstance(prov, dict) else {}
     findings = list(findings or [])
     stamp = dt.date.today().isoformat()
 
-    head_html = pick_top_findings(findings, k_max=7)
     head_md = pick_top_findings(findings, k_max=8)
 
     rec_ctx = _ctx_ok(ctx, "recovery")
     rhythm_ctx = _ctx_ok(ctx, "rhythm")
-    fit_ctx = _ctx_ok(ctx, "fitness")
+    train_ctx = _ctx_ok(ctx, "training")
 
-    # Build all sections in spec order and collect nav anchors for present sections
-    sections: list[tuple[str, str, str]] = []
-    sections.append(("today", "Today", _render_hero_today(df, rec_ctx)))
-    sections.append(("sparklines", "30 nights", _render_sparklines(df)))
-    sections.append(("top-findings", "Top findings", _render_top_findings(head_html)))
-    sections.append(("life-body", "Life & body", _render_life_and_body(findings, ctx)))
-    sections.append(("ideal-week", "Ideal week", _render_ideal_week(rhythm_ctx)))
-    sections.append(("fitness", "Fitness", _render_fitness(df, findings, fit_ctx)))
-    try:
-        sections.append(("training", "Training", _rt.render_training(_ctx_ok(ctx, "training"), findings)))
-    except Exception as exc:  # noqa: BLE001  the training card must never take the report down
-        print(f"  (training section skipped: {type(exc).__name__}: {exc})", flush=True)
-    sections.append(("sleep-calendar", "Calendar", _render_sleep_calendar(df)))
-    sections.append(("recovery-debt", "Debt", _render_recovery_debt(findings, rec_ctx)))
-    sections.append(("health-watch", "Health watch", _render_health_watch(findings)))
-    sections.append(("deeper", "Deeper", _render_deeper_patterns(findings)))
-    sections.append(("nulls", "Nulls", _render_nulls(findings)))
-    sections.append(("questions", "Questions", _render_questions_and_coverage(df, ctx, cov)))
+    insights_html, seasonal_hum_card = _render_insights(df, findings, ctx)
+
+    # 4-section phone-first IA: Today -> Week -> Insights -> Details (+ compact Questions card)
+    nav_sections: list[tuple[str, str, str]] = [
+        ("today", "Today", _render_hero_today(df, rec_ctx, train_ctx=train_ctx, rhythm_ctx=rhythm_ctx)),
+        ("week", "Week", _render_week_and_month(df, findings, rec_ctx, train_ctx, rhythm_ctx)),
+        ("insights", "Insights", insights_html),
+        ("details", "Details", _render_details_section(df, findings, ctx, cov, seasonal_humidity_card=seasonal_hum_card)),
+    ]
+    questions_html = _render_questions_card(df, ctx)
 
     nav_links = "".join(
         f'<a class="nav-pill" href="#{anchor}">{esc(label)}</a>'
-        for anchor, label, body in sections
+        for anchor, label, body in nav_sections
         if body
     )
-    body_html = "".join(body for _, _, body in sections if body)
+    body_html = "".join(body for _, _, body in nav_sections[:3] if body) + questions_html + nav_sections[3][2]
 
     pull_note = _clean_text(prov.get("pull_note"))
     fresh_bits = [_fmt_date(stamp)]
-    if pull_note:
-        fresh_bits.append(pull_note)
-    freshness = " · ".join(fresh_bits)
+    if prov.get("live_pull") is False and "cached" in pull_note.lower():
+        fresh_bits.append("Cached data")
+    elif "demo" in pull_note.lower():
+        fresh_bits.append("Demo data")
+    freshness = " \u00b7 ".join(fresh_bits)
 
     footer = (
         "<footer>"
-        "<strong>Method &amp; caveats.</strong> Rows are keyed by wake date; daytime exposures on day D are joined to the night ending D+1. "
-        "Comparisons run on clean home nights only, against your own surrounding baseline, with 7-day circular block-bootstrap 95% CIs and Benjamini-Hochberg FDR control. "
-        "Consumer wrist sensors (Garmin sleep staging, score, stress, wrist SpO2, optical running HR) are noisy approximations. "
         "Generated by Aura (github.com/gershee/aura). Runs locally; nothing leaves this machine. Not medical advice."
         "</footer>"
     )
@@ -2948,16 +4183,18 @@ def write(
     html_path.write_text(doc, encoding="utf-8")
     os.chmod(html_path, 0o600)
 
-    md_path = write_findings_md(
-        df,
-        findings,
-        ctx,
-        cov,
-        prov,
-        head_md,
-        stamp,
-        extra_md=extra_md,
-        out_dir=target_dir,
-        md_name=md_name,
-    )
+    md_path = None
+    if write_md:
+        md_path = write_findings_md(
+            df,
+            findings,
+            ctx,
+            cov,
+            prov,
+            head_md,
+            stamp,
+            extra_md=extra_md,
+            out_dir=target_dir,
+            md_name=md_name,
+        )
     return html_path, md_path

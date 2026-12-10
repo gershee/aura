@@ -81,7 +81,7 @@ def _date(s: Any, fmt: str = "%b %-d") -> str:
         return str(s or "")
 
 
-_SPLIT = re.compile(r"(?<=[a-z0-9)%\]])\.\s+(?=[A-Z])")
+_SPLIT = re.compile(r"(?<=[a-z0-9)%\]]\.)\s+(?=[A-Z])")
 
 
 def _split_sentences(t: str) -> list[str]:
@@ -92,12 +92,28 @@ def _txt(s: Any) -> str:
     return " ".join(str(s or "").split())
 
 
+_PATH_RE = re.compile(r"(?:/(?:Users|home)/\S+|[A-Za-z]:\\\S+)")
+
+
+def _humanize_visible(s: Any) -> str:
+    t = "" if s is None else str(s)
+    t = _PATH_RE.sub("", t)
+    t = re.sub(r"\bhr_ok\b", "reliable-HR", t)
+    t = re.sub(r"\billness_like\b", "illness-like", t)
+    t = re.sub(r"\baftermath\b", "post-event recovery", t)
+    t = t.replace("->", "\u2192").replace(">=", "\u2265").replace("<=", "\u2264")
+    return " ".join(t.split())
+
+
+def esc_vis(s: Any) -> str:
+    return html.escape(_humanize_visible(s), quote=True)
+
+
 # ------------------------------------------------------------------ SVG
 def svg_train_weeks(weekly: list[dict], plan_weeks: list[dict]) -> str:
     """History bars (solid) then planned bars (outlined); current week highlighted."""
     hist = [(r.get("week_start"), _f(r.get("miles")) or 0.0, bool(r.get("partial"))) for r in (weekly or [])]
     plan = [(w.get("start"), _f(w.get("target_miles")) or 0.0, bool(w.get("is_current")), bool(w.get("is_cutback"))) for w in (plan_weeks or [])]
-    # the current week appears in both: draw it once, as plan (target) with the done-so-far in solid
     cur_done = {h[0]: h[1] for h in hist if h[2]}
     hist = [h for h in hist if not h[2]]
     rows = [("h", a, b, False, False) for a, b, _ in hist] + [("p", a, b, c, d) for a, b, c, d in plan]
@@ -237,8 +253,8 @@ def _day_rows(week: dict) -> str:
         mi = _f(d.get("miles"))
         rows.append(
             f'<tr><td class="d">{esc(d.get("dow"))}</td><td class="m">{(f"{mi:.1f} mi" if mi else EN_DASH)}</td>'
-            f'<td><span class="run-pill {cls}">{esc(t)}</span> {esc(d.get("label"))}'
-            + (f'<div class="iw-note">{esc(d.get("note"))}</div>' if d.get("note") else "")
+            f'<td><span class="run-pill {cls}">{esc_vis(t)}</span> {esc_vis(d.get("label"))}'
+            + (f'<div class="iw-note">{esc_vis(d.get("note"))}</div>' if d.get("note") else "")
             + "</td></tr>"
         )
     return f'<table class="tr-days">{"".join(rows)}</table>'
@@ -286,7 +302,7 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
     out.append('<div class="eyebrow">VERDICT</div>')
     if verdict:
         for sent in _split_sentences(verdict):
-            out.append(f'<p class="tr-verdict">{esc(sent)}</p>')
+            out.append(f'<p class="tr-verdict">{esc_vis(sent)}</p>')
     out.append(f'<div class="tr-tiles">{"".join(tiles)}</div></div>')
 
     # ---- weekly bars
@@ -295,7 +311,6 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
         out.append(f'<div class="card chart-card"><div class="chart-title">Weekly miles: past and planned</div><div class="chart">{svg}</div></div>')
 
     # ---- intensity
-    ftext = {getattr(f, "id", None): getattr(f, "text", "") for f in (findings or []) if getattr(f, "module", "") == "training"}
     inten = tctx.get("intensity") or {}
     prim = inten.get("primary_hr_ok") or {}
     e_, s_, h_ = _f(prim.get("easy_share_pct")), _f(prim.get("steady_share_pct")), _f(prim.get("hard_share_pct"))
@@ -307,7 +322,7 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
                 f"steady {_fmt(sens.get('steady_share_pct'), 0)}% / hard {_fmt(sens.get('hard_share_pct'), 0)}%. Pace cross-check: "
                 f"{_fmt(pc.get('easy_pct'), 0)}% of runs at easy pace. Easy = under 128 bpm, steady = 128-148, hard = 149+; the 80/20 line counts everything under 149 as the easy side.")
         out.append('<div class="card chart-card"><div class="chart-title">Intensity mix (HR zones)</div>'
-                   f'<div class="chart">{isvg}</div><p class="lede">{esc(note)}</p></div>')
+                   f'<div class="chart">{isvg}</div><p class="lede">{esc_vis(note)}</p></div>')
 
     # ---- economy
     econ = tctx.get("economy") or {}
@@ -320,7 +335,7 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
         etxt = f"Last 8 weeks {_pace(sm.get('current_8w_pace150'))} at HR 145-155 (n={sm.get('current_8w_n')}); same weeks in earlier years: {py}. Trend over the window is not reliable (CI crosses zero, n={econ.get('n_window_pace150')})."
     if esvg or etxt:
         out.append(f'<div class="card chart-card"><div class="chart-title">Running economy</div>' + (f'<div class="chart">{esvg}</div>' if esvg else "")
-                   + (f'<p class="lede">{esc(etxt)}</p>' if etxt else "") + "</div>")
+                   + (f'<p class="lede">{esc_vis(etxt)}</p>' if etxt else "") + "</div>")
 
     # ---- insights
     ins = tctx.get("insights") or []
@@ -336,17 +351,17 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
             out.append(
                 '<article class="card"><div class="card-meta">'
                 f'<span class="mod-pill">#{i}</span>{_chip(str(it.get("confidence") or "info"))}'
-                + (f'<span class="chip chip-muted">{esc(n if str(n).startswith("n=") else "n=" + str(n))}</span>' if n not in (None, "") else "")
-                + f'</div><h3>{esc(it.get("title"))}</h3><p class="lede">{esc(lede)}</p>'
-                + (f'<p class="lede"><strong>So what:</strong> {esc(_txt(it.get("so_what")))}</p>' if it.get("so_what") else "")
-                + (f'<details class="num-details"><summary>Full stats</summary><p class="full-text">{esc(full)}</p></details>' if full and full != lede else "")
+                + (f'<span class="chip chip-muted">{esc_vis(n if str(n).startswith("n=") else "n=" + str(n))}</span>' if n not in (None, "") else "")
+                + f'</div><h3>{esc_vis(it.get("title"))}</h3><p class="lede">{esc_vis(lede)}</p>'
+                + (f'<p class="lede"><strong>So what:</strong> {esc_vis(_txt(it.get("so_what")))}</p>' if it.get("so_what") else "")
+                + (f'<details class="num-details"><summary>Full stats</summary><p class="full-text">{esc_vis(full)}</p></details>' if full and full != lede else "")
                 + "</article>"
             )
 
     # ---- game plan
     if weeks:
         out.append('<div class="sec-head" style="margin-top:18px"><h2 style="font-size:20px">Game plan</h2>'
-                   f'<span class="sec-note">{esc(plan_ctx.get("goal") or "")}</span></div>')
+                   f'<span class="sec-note">{esc_vis(plan_ctx.get("goal") or "")}</span></div>')
         chips = [f'<span class="target-chip">Base <strong>{_fmt(plan_ctx.get("base_miles"))} mi/wk</strong></span>']
         tg = plan_ctx.get("targets") or {}
         if tg.get("easy_hr_cap"):
@@ -360,13 +375,13 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
         if today:
             warn = any(k in (today.get("headline") or "").lower() for k in ("rest", "skip", "easy", "sick", "likely"))
             out.append(f'<div class="card tr-today{" warn" if warn else ""}"><div class="eyebrow">TODAY &middot; {esc(_date(today.get("date")))}</div>'
-                       f'<h3>{esc(today.get("headline"))}</h3>' + (f'<p class="lede">{esc(_txt(today.get("do")))}</p>' if today.get("do") else "")
-                       + (f'<p class="lede">{esc(_txt(today.get("why")))}</p>' if today.get("why") else "") + "</div>")
+                       f'<h3>{esc_vis(today.get("headline"))}</h3>' + (f'<p class="lede">{esc_vis(_txt(today.get("do")))}</p>' if today.get("do") else "")
+                       + (f'<p class="lede">{esc_vis(_txt(today.get("why")))}</p>' if today.get("why") else "") + "</div>")
         tw = plan_ctx.get("this_week") or []
         if tw:
-            out.append('<div class="card"><div class="eyebrow">THIS WEEK</div><ul class="clean-list">' + "".join(f"<li>{esc(_txt(x))}</li>" for x in tw) + "</ul></div>")
+            out.append('<div class="card"><div class="eyebrow">THIS WEEK</div><ul class="clean-list">' + "".join(f"<li>{esc_vis(_txt(x))}</li>" for x in tw) + "</ul></div>")
         if plan_ctx.get("calendar_note"):
-            out.append(f'<div class="callout callout-amber"><strong>Calendar</strong><span>{esc(plan_ctx.get("calendar_note"))}</span></div>')
+            out.append(f'<div class="callout callout-amber"><strong>Calendar</strong><span>{esc_vis(plan_ctx.get("calendar_note"))}</span></div>')
         out.append('<div class="subhead" style="margin:14px 2px 4px">Week by week (tap a week for the days)</div>')
         for wk in weeks:
             now = bool(wk.get("is_current"))
@@ -383,20 +398,69 @@ def render_training(tctx: dict | None, findings: list | None = None) -> str:
             )
         ar = plan_ctx.get("adapt_rules") or []
         if ar:
-            out.append('<div class="card"><div class="eyebrow">ADAPT RULES</div><ul class="clean-list tr-rules">' + "".join(f"<li>{esc(_txt(x))}</li>" for x in ar) + "</ul></div>")
+            out.append('<div class="card"><div class="eyebrow">ADAPT RULES</div><ul class="clean-list tr-rules">' + "".join(f"<li>{esc_vis(_txt(x))}</li>" for x in ar) + "</ul></div>")
         if plan_ctx.get("heat_rule"):
-            out.append(f'<div class="card"><div class="eyebrow">HEAT &amp; HUMIDITY</div><p class="lede">{esc(_txt(plan_ctx.get("heat_rule")))}</p></div>')
+            out.append(f'<div class="card"><div class="eyebrow">HEAT &amp; HUMIDITY</div><p class="lede">{esc_vis(_txt(plan_ctx.get("heat_rule")))}</p></div>')
         why = plan_ctx.get("why") or []
         if why:
-            out.append('<details class="num-details"><summary>Why the plan looks like this (' + str(len(why)) + ')</summary><ul class="num-list">' + "".join(f"<li>{esc(_txt(x))}</li>" for x in why) + "</ul></details>")
+            out.append('<details class="num-details"><summary>Why the plan looks like this (' + str(len(why)) + ')</summary><ul class="num-list">' + "".join(f"<li>{esc_vis(_txt(x))}</li>" for x in why) + "</ul></details>")
         if plan.get("notes"):
-            out.append('<ul class="clean-list">' + "".join(f"<li>{esc(_txt(x))}</li>" for x in plan["notes"]) + "</ul>")
+            out.append('<ul class="clean-list">' + "".join(f"<li>{esc_vis(_txt(x))}</li>" for x in plan["notes"]) + "</ul>")
         viol = plan_ctx.get("violations") or []
         if viol:
-            out.append('<div class="callout callout-amber"><strong>Plan check</strong><span>' + esc("; ".join(viol[:4])) + "</span></div>")
-        out.append(f'<p class="tr-disc">{esc(plan_ctx.get("disclaimer") or "Coaching suggestion from your own data, not medical advice.")}'
-                   + (f' Export: {esc(plan_ctx.get("export_md"))}' if plan_ctx.get("export_md") else "") + "</p>")
+            out.append('<div class="callout callout-amber"><strong>Plan check</strong><span>' + esc_vis("; ".join(viol[:4])) + "</span></div>")
+        out.append(f'<p class="tr-disc">{esc_vis(plan_ctx.get("disclaimer") or "Coaching suggestion from your own data, not medical advice.")}</p>')
     out.append("</section>")
+    return "".join(out)
+
+
+def render_plan_details(tctx: dict | None) -> str:
+    """Compact 12-week schedule + guardrails for inclusion inside a collapsed drawer."""
+    if not isinstance(tctx, dict) or not tctx or tctx.get("error"):
+        return ""
+    plan_ctx = tctx.get("plan") or {}
+    plan = plan_ctx.get("plan") or {}
+    weeks = plan.get("weeks") or []
+    if not weeks:
+        return ""
+    out: list[str] = []
+    if plan_ctx.get("goal"):
+        out.append(f'<p class="drawer-note">{esc_vis(plan_ctx["goal"])}</p>')
+    chips = [f'<span class="target-chip">Base <strong>{_fmt(plan_ctx.get("base_miles"))} mi/wk</strong></span>']
+    tg = plan_ctx.get("targets") or {}
+    if tg.get("easy_hr_cap"):
+        chips.append(f'<span class="target-chip">Easy HR <strong>&le; {esc(tg.get("easy_hr_cap"))}</strong></span>')
+    if tg.get("easy_pace"):
+        chips.append(f'<span class="target-chip">Easy pace <strong>{esc(tg.get("easy_pace"))}</strong></span>')
+    if tg.get("quality"):
+        chips.append(f'<span class="target-chip">Quality <strong>{esc(tg.get("quality"))}</strong></span>')
+    out.append(f'<div class="target-row" style="margin-top:8px">{"".join(chips)}</div>')
+
+    for wk in weeks:
+        now = bool(wk.get("is_current"))
+        cut = bool(wk.get("is_cutback"))
+        ph = str(wk.get("phase") or "")
+        out.append(
+            f'<details class="tr-week{" now" if now else ""}{" cut" if cut else ""}"><summary>'
+            f'<span class="tr-wk">W{esc(wk.get("index"))}</span>'
+            f'<span class="tr-dates">{esc(_date(wk.get("start")))}{EN_DASH}{esc(_date(wk.get("end")))}</span>'
+            f'<span class="tr-miles">{_fmt(wk.get("planned_miles") if wk.get("planned_miles") is not None else wk.get("target_miles"))} mi</span>'
+            f'<span class="tr-phase {esc(ph)}">{esc("cutback" if cut else ph)}</span>'
+            + ('<span class="chip chip-medium">this week</span>' if now else "")
+            + f'<span class="tr-sum">{_week_summary(wk)}</span></summary>{_day_rows(wk)}</details>'
+        )
+
+    ar = plan_ctx.get("adapt_rules") or []
+    if ar:
+        out.append('<div class="subhead" style="margin:12px 2px 4px">Adapt rules</div><ul class="clean-list tr-rules">'
+                   + "".join(f"<li>{esc_vis(_txt(x))}</li>" for x in ar) + "</ul>")
+    if plan_ctx.get("heat_rule"):
+        out.append(f'<div class="subhead" style="margin:12px 2px 4px">Summer humidity rule</div><p class="full-text">{esc_vis(_txt(plan_ctx.get("heat_rule")))}</p>')
+    why = plan_ctx.get("why") or []
+    if why:
+        out.append('<details class="num-details"><summary>Why the plan looks like this (' + str(len(why)) + ')</summary><ul class="num-list">'
+                   + "".join(f"<li>{esc_vis(_txt(x))}</li>" for x in why) + "</ul></details>")
+    out.append(f'<p class="tr-disc">{esc_vis(plan_ctx.get("disclaimer") or "Coaching suggestion from your own data, not medical advice.")}</p>')
     return "".join(out)
 
 
