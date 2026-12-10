@@ -608,6 +608,14 @@ def _build_card_copy(card: dict[str, Any]) -> tuple[str, str, str, str]:
     elif cid == "run_couch_wave":
         mode = m.get("mode", "both")
         low_k = m.get("low_step_k", 10)
+        sed_hrv = float(m.get("sed_72h_hrv") or 0.0)
+        sed_rhr = float(m.get("sed_72h_rhr") or 0.0)
+        if sed_hrv <= -0.8 and sed_rhr >= 0.3:
+            sed_phrase = f"drags HRV {sed_hrv:+.1f} ms and lifts resting HR {sed_rhr:+.1f} bpm"
+        elif sed_hrv <= -0.8:
+            sed_phrase = f"drags HRV {sed_hrv:+.1f} ms"
+        else:
+            sed_phrase = f"lifts resting HR {sed_rhr:+.1f} bpm"
         if mode == "run_only":
             headline = "Your best HRV nights follow runs two days earlier"
             story = (
@@ -617,16 +625,13 @@ def _build_card_copy(card: dict[str, Any]) -> tuple[str, str, str, str]:
             action = "To peak for a key workout or event, place a solid run 48 hours prior with an easy day in between."
         elif mode == "sed_only":
             headline = f"Low-step days under {low_k:g}k leave an autonomic dip three nights later"
-            story = (
-                f"Days under {m['low_step_thr']:,} steps carry a delayed dip three nights later "
-                f"(HRV {m['sed_72h_hrv']:+.1f} ms, resting HR {m['sed_72h_rhr']:+.1f} bpm)."
-            )
+            story = f"Days under {m['low_step_thr']:,} steps show a delayed signal three nights later ({sed_phrase})."
             action = f"Keep non-running recovery days above {m['low_step_thr']:,} easy walking steps to avoid the 3-day dip."
         else:
             headline = "Your best HRV nights follow runs two days earlier, not rest days"
             story = (
                 f"A run lifts HRV {m['run_48h_hrv']:+.1f} ms two nights later once overnight strain clears. "
-                f"In mirror image, a day under {m['low_step_thr']:,} steps drags HRV {m['sed_72h_hrv']:+.1f} ms three nights later."
+                f"By contrast, a day under {m['low_step_thr']:,} steps {sed_phrase} three nights later."
             )
             action = (
                 f"Keep non-running days above {m['low_step_thr']:,} easy walking steps to avoid the 3-day dip. "

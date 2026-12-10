@@ -2177,7 +2177,7 @@ def _today_action_text(today: dict, sick_info: dict, train_ctx: dict | None, rhy
         do_txt = _humanize_visible(" ".join(tonight[:2])) if tonight else _humanize_visible(sick_info.get("advice"))
     bed = ((rhythm_ctx or {}).get("targets") or {}).get("bed")
     if bed and "lights-out" not in do_txt.lower() and "lights out" not in do_txt.lower():
-        do_txt = f"{do_txt.rstrip('.')} Aim for lights out by {_fmt_clock_12h(bed)}."
+        do_txt = f"{do_txt.rstrip('.')}. Aim for lights out by {_fmt_clock_12h(bed)}."
     elif bed:
         do_txt = do_txt.replace("early lights-out", f"lights out by {_fmt_clock_12h(bed)}")
     return do_txt
