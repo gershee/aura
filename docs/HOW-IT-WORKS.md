@@ -60,3 +60,24 @@ It confirms illness on the first bad night more often than it predicts it. Wrist
 | `training` | Volume, consistency, long-run day and a 12-week plan (coaching, not medical advice). |
 
 Every module returns findings with the effect, n, CI, q-value, a confidence level and plain-English text. One module failing never breaks the report.
+
+## Deep insight cards
+
+Alongside the module tables, `aura.insights` (`aura/insights/dataset.py`, `compute.py`, `render.py`, `stats_utils.py`, wrapped by `aura.deep_insights`) evaluates eight richer cross-signal hypotheses and renders the ones that earn their keep as editorial chart cards in the **Insights** section:
+
+1. **Weekend bedtime gap** (`weekend_bedtime`) — tests whether late bedtimes hurt overnight HRV differently on Sun–Thu weeknights vs. Fri/Sat nights after controlling for time in bed.
+2. **Stressor budget** (`stressor_budget`) — derives personal thresholds (late bedtime, high daytime stress, big run) from your clean distributions and tests whether stacking two stressors causes a super-additive HRV crash cliff.
+3. **9 PM pre-bed forecaster** (`prebed_forecaster`) — fits a strictly causal Ridge model (using only features known before bed) on the earlier 40% of clean history and scores it blind on the later 60% against a naive persistence baseline.
+4. **48h run rebound vs. 72h low-step dip** (`run_couch_wave`) — fits controlled HC3 lag regressions (`D+2` after running and `D+3` after low-step days), split by chronological halves.
+5. **Long-term baseline tide** (`baseline_map`) — decomposes monthly HRV and resting HR baselines across rolling 28-day running volume, local daylight hours (when weather is enabled), and daytime stress.
+6. **Schedule & recovery** (`calendar_recovery`) — estimates how generic calendar classes (late plans, busy 3+ hour days, work meetings, social events, build sessions, workouts) shift daytime stress and next-night HRV/sleep stress.
+7. **Run economy, heat cliff & rest spacing** (`run_economy_cliff`) — tests outdoor HR-reliable runs jointly for thermal cliffs, morning start effects, 2+ rest-day spacing, and whether morning Training Readiness actually predicts run efficiency.
+8. **Evening pre-sick warning** (`evening_sick_warning`) — when 3+ distinct illness episodes exist, tests whether unexplained daytime stress elevates the evening before onset (Day -1) and tracks false alarms per month.
+
+### Gating and statistical honesty
+
+- **No hardcoded numbers.** Late-bed, high-stress, big-run, low-step, crash, and hot-weather thresholds come from each person's own empirical quantiles and sample counts.
+- **Strict evidence gates.** Every card checks minimum sample sizes, HC3-robust p-values, chronological half-split consistency, or out-of-sample R²/AUC beats. Unsupported or non-significant cards are dropped cleanly—even if all eight drop on a sparse or short history—rather than fabricated.
+- **"Early lead" labels.** Cards with a real but thinner or borderline signal (`Early lead` pill) are visibly marked so preliminary findings are not mistaken for ironclad rules.
+- **Safe layout & graceful fallback.** The primary report keeps `#insights` compact on phones (`max_visible=6`, folding any 7th–8th cards into a collapsed **Details** drawer) and falls back cleanly to legacy module summary cards if deep insights cannot run or produce zero supported cards.
+- **Exact statistics tucked behind disclosure.** Headlines, stories, charts, and *"Do this"* actions stay plain English, while sample counts, regression p-values, CIs, half-splits, and AUCs live inside each card's collapsible **See the numbers** drawer.

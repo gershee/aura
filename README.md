@@ -7,9 +7,9 @@ Aura is a personal health-intelligence engine for Garmin data that runs on your 
 **Landing page and live sample report:** https://aura.gershee.com · [demo report](https://aura.gershee.com/demo/) (synthetic data)
 
 <p>
-  <img src="docs/media/report-phone.png" alt="Aura report on a phone: today card with recovery debt, health check and last-night metrics" width="300">
+  <img src="docs/media/report-phone.png" alt="Aura mobile report: warm editorial Today hero card with signal status, today's call, and four vital range bars" width="300">
   &nbsp;
-  <img src="docs/media/report-desktop.png" alt="Aura report on desktop: today card, sick check, metrics vs your usual" width="520">
+  <img src="docs/media/report-desktop.png" alt="Aura desktop report: Today card, 4 vital range bars, 14-day trends, and 12-week sleep rhythm" width="520">
 </p>
 
 Try it in about two minutes, with no Garmin account and no network, on a synthetic runner (two years of data, one fake flu, one fake trip to Lisbon):
@@ -44,6 +44,7 @@ The [full prompt](docs/AGENT-INSTALL.md) walks the agent through the demo, your 
 - **Running.** Efficiency factor, pace at a fixed heart rate, aerobic decoupling, VO2max trend, and a filter that drops runs with unreliable optical HR.
 - **Weather (optional).** Free historical weather for your area (Open-Meteo, no key) shows how heat and dew point change your pace and your nights.
 - **Training plan.** Volume, consistency and the long-run day, plus a 12-week game plan grounded in your own numbers that ramps at most ~10% a week, schedules cutbacks and adapts to the sick check. Optional race goal (`--goal "half 1:45 on 2027-04-12"`) and `.ics` export. Coaching, not medical advice.
+- **Personal deep insight cards.** A warm, phone-first report (`Today`, `Week`, `Insights`, `Details`) anchored by up to eight statistically gated, chart-backed personal patterns—from stressor stacking and a held-out 9 PM pre-bed forecaster to 48-hour run rebound, seasonal daylight/volume tides, schedule recovery load, heat/rest run economy, and pre-sick stress warnings. Each card computes thresholds from your own distributions and drops cleanly when your history doesn't support it.
 - **Honest statistics.** Every claim carries the raw difference, % of baseline, Hedges g, n, a 7-day block-bootstrap 95% CI and a Benjamini-Hochberg q-value. Weak signals are labelled leads, and empty searches are reported as "looked, found nothing".
 
 How the pieces fit: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
@@ -115,19 +116,25 @@ pytest -q            # ~1 minute; runs the whole pipeline on synthetic data
 
 ```
 aura/
-  cli.py          command line (aura run / pull / report / sick-check / login / demo-data)
-  config.py       environment + .env configuration
-  pull.py         resilient Garmin pull into a gzip cache (raw/<endpoint>/<date>.json.gz)
-  normalize.py    raw -> one row per WAKE date + per-night detail
-  events.py       your events, timezone travel detection, calendar context
-  ics.py          small stdlib .ics reader
-  context.py      weather (Open-Meteo archive) and calendar-day features
-  stats.py        block bootstrap CIs, BH-FDR, effect sizes, hinge fits, changepoints
-  sick.py         rolling personal z-scores and the sick-check rule
-  modules/        insight modules (each returns findings with effect, n, CI, q, confidence)
-  report_v3.py    self-contained phone-first HTML + FINDINGS markdown
-  demo.py         synthetic two-year dataset generator
-tests/            unit tests + end-to-end pipeline tests on demo data
+  cli.py              command line (aura run / pull / report / sick-check / login / demo-data)
+  config.py           environment + .env configuration
+  pull.py             resilient Garmin pull into a gzip cache (raw/<endpoint>/<date>.json.gz)
+  normalize.py        raw -> one row per WAKE date + per-night detail
+  events.py           your events, timezone travel detection, calendar context
+  ics.py              small stdlib .ics reader
+  context.py          weather (Open-Meteo archive) and calendar-day features
+  stats.py            block bootstrap CIs, BH-FDR, effect sizes, hinge fits, changepoints
+  sick.py             rolling personal z-scores and the sick-check rule
+  modules/            insight modules (each returns findings with effect, n, CI, q, confidence)
+  insights/           generic gated deep-insight engine (dataset, OLS/Ridge/AUC models, SVGs)
+  deep_insights.py    public facade to cache, compute, and render deep-insight cards
+  ledes.py            plain-English hero & finding summary copy
+  report_training.py  HTML rendering helpers for the 12-week training plan
+  report_v3.py        self-contained warm editorial HTML + FINDINGS markdown
+  demo.py             synthetic two-year dataset generator
+scripts/
+  verify_ux.py        headless Chrome layout, overflow, font-size & copy-cleanliness verifier
+tests/                unit tests + end-to-end pipeline & deep-insight tests on demo data
 ```
 
 ## Roadmap
