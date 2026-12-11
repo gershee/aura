@@ -15,6 +15,8 @@ import pandas as pd
 
 from .config import PrivacyConfig, ensure_private_dir, out_dir
 from .findings import Finding, SkippedModule
+from .insights import compute_cards_from_frames, render_deep_insights_section, render_extra_deep_cards_drawer
+from .modules.recovery import vital_status, vital_usual_ranges
 from .normalize import coverage_summary
 from .universe import build_universe_payload, render_universe_sections_html
 from .universe_ui import UNIVERSE_CSS
@@ -22,6 +24,7 @@ from .universe_ui import UNIVERSE_CSS
 EN_DASH = "\u2013"
 _NAN_RE = re.compile(r"(?<![A-Za-z])[+-]?nan(?![A-Za-z])", re.IGNORECASE)
 _NONE_RE = re.compile(r"(?<![A-Za-z])(?:None|NaT)(?![A-Za-z])")
+_SENT_SPLIT = re.compile(r"(?<=[a-z0-9)%\]])\.\s+(?=[A-Z(])")
 
 MODULE_LABELS = {
     "recovery": "Recovery",
@@ -32,6 +35,12 @@ MODULE_LABELS = {
     "sleeparch": "Sleep architecture",
     "regimes": "Long-term regimes",
     "anomaly": "Health watch",
+    "travel": "Travel & rebound",
+    "runfit": "Run fitness",
+    "fitness": "Aerobic economy",
+    "training": "Training pattern",
+    "weather": "Weather & runs",
+    "calendar_load": "Schedule & recovery",
 }
 
 
@@ -53,6 +62,32 @@ def esc(v: Any) -> str:
     return html.escape(s, quote=True)
 
 
+def _humanize_visible(s: Any) -> str:
+    if _is_missing(s):
+        return ""
+    t = str(s)
+    t = t.replace("->", "\u2192").replace(">=", "\u2265").replace("<=", "\u2264")
+    repls = (
+        (r"\bhr_ok\b", "reliable-HR"),
+        (r"\billness_like\b", "illness-like"),
+        (r"\bbed_h18\b", "bedtime"),
+        (r"\bday_stress_avg\b", "daytime stress"),
+        (r"\brun_miles\b", "run miles"),
+        (r"\bef_pct\b", "running efficiency"),
+        (r"\bp10[\u2013-]p90\b", "usual range"),
+        (r"\baftermath\b", "post-event recovery"),
+    )
+    for pat, sub in repls:
+        t = re.sub(pat, sub, t)
+    return t
+
+
+def esc_vis(v: Any) -> str:
+    if _is_missing(v):
+        return EN_DASH
+    return esc(_humanize_visible(v))
+
+
 def _num(v: Any) -> float | None:
     if _is_missing(v):
         return None
@@ -70,7 +105,28 @@ def _fmt(v: Any, nd: int = 1, unit: str = "") -> str:
     return f"{f:.{nd}f}{unit}"
 
 
-# ------------------------------------------------------------------ SVG charts
+def _usual_ranges_for_vitals(
+    df: pd.DataFrame | None,
+    cols: list[str] | tuple[str, ...],
+    rec_ctx: dict[str, Any] | None = None,
+) -> dict[str, tuple[float | None, float | None, float | None]]:
+    """Return (usual, p10, p90) per vital using the same baseline as Today's hero and signal verdicts."""
+    out: dict[str, tuple[float | None, float | None, float | None]] = {}
+    today = (rec_ctx or {}).get("today") if isinstance(rec_ctx, dict) else None
+    if isinstance(today, dict) and today.get("metrics"):
+        for m in today["metrics"]:
+            k = m.get("key")
+            if k in cols:
+                usual, p10, p90 = _num(m.get("usual")), _num(m.get("p10")), _num(m.get("p90"))
+                if usual is not None or p10 is not None or p90 is not None:
+                    out[k] = (usual, p10, p90)
+    missing = [c for c in cols if c not in out]
+    if missing:
+        out.update(vital_usual_ranges(df, missing))
+    return out
+
+
+# ------------------------------------------------------------------ SVG charts (no xmlns URLs)
 def _svg_debt_ring(debt: float | None, band: str) -> str:
     val = 0.0 if debt is None else max(0.0, min(100.0, debt))
     r = 46
@@ -94,26 +150,46 @@ def _svg_debt_ring(debt: float | None, band: str) -> str:
     )
 
 
-def _svg_sparkline(vals: list[float], color: str = "var(--accent)") -> str:
-    clean = [float(v) for v in vals if _num(v) is not None]
-    if len(clean) < 3:
+def _svg_sparkline(
+    vals: list[float | None],
+    p10: float | None,
+    med: float | None,
+    p90: float | None,
+    label: str,
+    hi_good: bool = True,
+) -> str:
+    pts = [(i, _num(v)) for i, v in enumerate(vals)]
+    valid = [(i, v) for i, v in pts if v is not None]
+    if len(valid) < 3:
         return ""
-    w, h, pad = 160, 44, 4
-    lo, hi = min(clean), max(clean)
+    w, h, pad_l, pad_r, pad_t, pad_b = 180, 50, 5, 7, 6, 6
+    pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
+    all_v = [v for _, v in valid] + [b for b in (p10, med, p90) if b is not None]
+    lo, hi = min(all_v), max(all_v)
     span = (hi - lo) or 1.0
-    pts = []
-    for i, v in enumerate(clean):
-        x = pad + (w - 2 * pad) * (i / max(1, len(clean) - 1))
-        y = h - pad - (h - 2 * pad) * ((v - lo) / span)
-        pts.append(f"{x:.1f},{y:.1f}")
-    poly = " ".join(pts)
-    lx, ly = pts[-1].split(",")
-    return (
-        f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Trend sparkline">'
-        f'<polyline fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="{poly}"/>'
-        f'<circle cx="{lx}" cy="{ly}" r="3" fill="{color}"/>'
-        "</svg>"
-    )
+    lo -= span * 0.14
+    hi += span * 0.14
+    n = max(1, len(vals) - 1)
+    X = lambda i: pad_l + pw * (i / n)
+    Y = lambda v: pad_t + ph * (1.0 - (v - lo) / (hi - lo))
+
+    last_i, last_v = valid[-1]
+    dot_cls = {"better": "svg-good", "off": "svg-bad"}.get(vital_status(last_v, p10, p90, hi_good), "svg-accent")
+    parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(label)} 30-day trend">']
+    if p10 is not None and p90 is not None:
+        y_top, y_bot = Y(p90), Y(p10)
+        parts.append(f'<rect class="svg-band" x="{pad_l}" y="{min(y_top, y_bot):.1f}" width="{pw}" height="{max(abs(y_bot - y_top), 1.5):.1f}" rx="3"/>')
+    if med is not None:
+        ym = Y(med)
+        parts.append(f'<line class="svg-grid-dash" x1="{pad_l}" y1="{ym:.1f}" x2="{w - pad_r}" y2="{ym:.1f}"/>')
+
+    poly = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in valid)
+    lx, ly = X(last_i), Y(last_v)
+    parts.append(f'<polyline class="svg-spark-line" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" points="{poly}"/>')
+    parts.append(f'<circle class="{dot_cls}" cx="{lx:.1f}" cy="{ly:.1f}" r="5.5" opacity="0.22"/>')
+    parts.append(f'<circle class="{dot_cls}" cx="{lx:.1f}" cy="{ly:.1f}" r="3.2"/>')
+    parts.append("</svg>")
+    return "".join(parts)
 
 
 def _svg_bins_chart(chart: dict[str, Any]) -> str:
@@ -126,8 +202,7 @@ def _svg_bins_chart(chart: dict[str, Any]) -> str:
     y_min, y_max = lo - pad_y, hi + pad_y
     w, h = 340, 125
     lpad, rpad, tpad, bpad = 36, 12, 12, 26
-    pw = w - lpad - rpad
-    ph = h - tpad - bpad
+    pw, ph = w - lpad - rpad, h - tpad - bpad
     bw = pw / len(bins)
 
     parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(chart.get("xlab"))} chart">']
@@ -135,7 +210,7 @@ def _svg_bins_chart(chart: dict[str, Any]) -> str:
         yy = tpad + ph * (1 - frac)
         val = y_min + (y_max - y_min) * frac
         parts.append(f'<line x1="{lpad}" y1="{yy:.1f}" x2="{w - rpad}" y2="{yy:.1f}" stroke="var(--grid)" stroke-width="1"/>')
-        parts.append(f'<text x="{lpad - 4}" y="{yy + 3:.1f}" text-anchor="end" font-size="9.5" fill="var(--muted)">{val:.0f}</text>')
+        parts.append(f'<text x="{lpad - 4}" y="{yy + 3:.1f}" text-anchor="end" font-size="10.5" fill="var(--muted)">{val:.0f}</text>')
 
     for idx, b in enumerate(bins):
         cx = lpad + bw * (idx + 0.5)
@@ -146,7 +221,7 @@ def _svg_bins_chart(chart: dict[str, Any]) -> str:
             f'<rect x="{cx - bw * 0.28:.1f}" y="{yy:.1f}" width="{bw * 0.56:.1f}" height="{bar_h:.1f}" '
             'rx="4" fill="var(--accent)" opacity="0.82"/>'
         )
-        parts.append(f'<text x="{cx:.1f}" y="{h - 7}" text-anchor="middle" font-size="9.5" fill="var(--muted)">{esc(b["bin"])}</text>')
+        parts.append(f'<text x="{cx:.1f}" y="{h - 7}" text-anchor="middle" font-size="10.5" fill="var(--muted)">{esc(b["bin"])}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -163,11 +238,9 @@ def _svg_dow_chart(dow_rows: list[dict[str, Any]]) -> str:
     lpad, rpad, tpad, bpad = 36, 12, 14, 24
     pw, ph = w - lpad - rpad, h - tpad - bpad
     step = pw / len(rows)
-
-    def y_of(v: float) -> float:
-        return tpad + ph * (1 - (v - (avg - span * 0.6)) / max(span * 1.2, 1e-6))
-
+    y_of = lambda v: tpad + ph * (1 - (v - (avg - span * 0.6)) / max(span * 1.2, 1e-6))
     y0 = max(tpad, min(tpad + ph, y_of(avg)))
+
     parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Weekly rhythm">']
     parts.append(f'<line x1="{lpad}" y1="{y0:.1f}" x2="{w - rpad}" y2="{y0:.1f}" stroke="var(--line-strong)" stroke-dasharray="3 3"/>')
     for idx, r in enumerate(rows):
@@ -177,12 +250,67 @@ def _svg_dow_chart(dow_rows: list[dict[str, Any]]) -> str:
         col = "var(--good)" if v >= avg else "var(--amber)"
         parts.append(f'<line x1="{cx:.1f}" y1="{y0:.1f}" x2="{cx:.1f}" y2="{yy:.1f}" stroke="{col}" stroke-width="3" stroke-linecap="round"/>')
         parts.append(f'<circle cx="{cx:.1f}" cy="{yy:.1f}" r="4.5" fill="{col}"/>')
-        parts.append(f'<text x="{cx:.1f}" y="{h - 6}" text-anchor="middle" font-size="10" fill="var(--muted)">{esc(r["dow"])}</text>')
+        parts.append(f'<text x="{cx:.1f}" y="{h - 6}" text-anchor="middle" font-size="11" fill="var(--muted)">{esc(r["dow"])}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
 
 # ------------------------------------------------------------------ sections
+def _vital_range_row(m: dict[str, Any]) -> str:
+    lab = _humanize_visible(m.get("label") or m.get("key"))
+    if m.get("key") == "hrv":
+        lab = "Overnight HRV"
+    unit = str(m.get("unit") or "").strip()
+    val = _num(m.get("value"))
+    usual = _num(m.get("usual"))
+    p10 = _num(m.get("p10"))
+    p90 = _num(m.get("p90"))
+    status = str(m.get("status") or "normal").lower()
+    scls = status if status in ("better", "normal", "off") else "normal"
+    slabel = {"better": "Strong", "normal": "Normal", "off": "Off"}.get(scls, "Normal")
+    nd = 1 if (unit in ("h", "/min") or m.get("key") in ("in_bed_h", "asleep_h", "resp_avg")) else 0
+    u_sp = (" " + unit) if (unit and not unit.startswith("/")) else unit
+    val_s = _fmt(val, nd, u_sp)
+    usu_s = _fmt(usual, nd, u_sp)
+
+    bar_html = ""
+    if val is not None and p10 is not None and p90 is not None and p90 > p10:
+        span = p90 - p10
+        lo = min(p10 - span * 0.45, val - span * 0.12)
+        hi = max(p90 + span * 0.45, val + span * 0.12)
+        denom = max(hi - lo, 1e-6)
+        pct = lambda x: max(2.0, min(98.0, 100.0 * (x - lo) / denom))
+        b_left = pct(p10)
+        b_width = max(4.0, pct(p90) - b_left)
+        v_pos = pct(val)
+        u_pos = pct(usual) if usual is not None else None
+        tick = f'<span class="vbar-usual" style="left:{u_pos:.1f}%"></span>' if u_pos is not None else ""
+        bar_html = (
+            '<div class="vbar-track">'
+            f'<span class="vbar-band" style="left:{b_left:.1f}%;width:{b_width:.1f}%"></span>'
+            f"{tick}"
+            f'<span class="vbar-dot dot-{scls}" style="left:{v_pos:.1f}%"></span>'
+            "</div>"
+        )
+    norm_txt = (
+        f"Usual {usu_s} (normal {_fmt(p10, nd)}{EN_DASH}{_fmt(p90, nd)}{u_sp})"
+        if (p10 is not None and p90 is not None)
+        else (f"Usual {usu_s}" if usual is not None else "Building baseline")
+    )
+    return (
+        '<div class="vital-row">'
+        '<div class="vital-top">'
+        f'<span class="vital-lab">{esc(lab)}</span>'
+        '<span class="vital-right">'
+        f'<strong class="vital-val">{esc(val_s)}</strong>'
+        f'<span class="vital-badge badge-{scls}">{esc(slabel)}</span>'
+        "</span></div>"
+        f"{bar_html}"
+        f'<div class="vital-sub">{esc(norm_txt)}</div>'
+        "</div>"
+    )
+
+
 def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
     rec = ctx.get("recovery") or {}
     today = rec.get("today")
@@ -191,9 +319,12 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
         debt = _num(today.get("debt"))
         trend = _num(today.get("trend_7d"))
         clear_n = today.get("nights_to_clear")
+        off_n = today.get("last_night_off")
         ring = _svg_debt_ring(debt, band)
 
         pills = []
+        if off_n is not None and int(off_n) > 0:
+            pills.append(f'<span class="stat-pill bad">{int(off_n)} of 5 signals off</span>')
         if trend is not None:
             cls = "good" if trend <= -2 else ("bad" if trend >= 4 else "neutral")
             pills.append(f'<span class="stat-pill {cls}">7d trend {trend:+.0f}</span>')
@@ -208,37 +339,48 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
             cls = "callout-bad" if sick_lvl == "likely" else "callout-amber"
             sick_html = (
                 f'<div class="callout {cls}">'
-                f'<strong>Health watch: {esc(sick.get("headline"))}</strong>'
-                f'<span>{esc(sick.get("advice"))}</span>'
+                f'<strong>Health watch: {esc_vis(sick.get("headline"))}</strong>'
+                f'<span>{esc_vis(sick.get("advice"))}</span>'
                 "</div>"
             )
         elif sick_lvl == "clear":
-            sick_html = f'<div class="ctx-strip"><span>Health watch: <strong>Clear</strong> — {esc(sick.get("advice"))}</span></div>'
+            sick_html = f'<div class="ctx-strip"><span>Health watch: <strong>Clear</strong> \u2014 {esc_vis(sick.get("advice"))}</span></div>'
 
-        tiles = []
-        for m in (today.get("metrics") or [])[:9]:
-            if m.get("value") is None:
+        metrics = [m for m in (today.get("metrics") or []) if m.get("value") is not None]
+        by_key = {m.get("key"): m for m in metrics if m.get("key")}
+        vital_keys = ("hrv", "rhr", "sleep_stress", "in_bed_h")
+        vital_rows = [_vital_range_row(by_key[k]) for k in vital_keys if k in by_key]
+        shown_keys = {k for k in vital_keys if k in by_key}
+        if not vital_rows:
+            for m in metrics[:4]:
+                vital_rows.append(_vital_range_row(m))
+                shown_keys.add(m.get("key"))
+        vitals_html = f'<div class="vital-list">{"".join(vital_rows)}</div>' if vital_rows else ""
+
+        extra_tiles = []
+        for m in metrics:
+            if m.get("key") in shown_keys:
                 continue
             status = m.get("status", "normal")
             u = f" {m['unit']}" if m.get("unit") else ""
             val_num = m["value"]
             val_s = f"{int(round(val_num))}" if isinstance(val_num, (int, float)) and val_num == int(val_num) and m.get("key") not in ("in_bed_h", "asleep_h") else f"{val_num}"
-            usu_num = m.get("usual")
+            usu_num = _num(m.get("usual"))
             if usu_num is not None:
-                usu_val_s = f"{int(round(usu_num))}" if isinstance(usu_num, (int, float)) and usu_num == int(usu_num) and m.get("key") not in ("in_bed_h", "asleep_h") else f"{usu_num}"
+                usu_val_s = f"{int(round(usu_num))}" if m.get("key") not in ("in_bed_h", "asleep_h", "resp_avg") else f"{usu_num:.1f}"
                 usu = f"usual {usu_val_s}{u}"
             else:
                 usu = "building baseline"
-            tiles.append(
+            extra_tiles.append(
                 '<div class="metric-tile">'
-                f'<div class="metric-head"><span class="dot dot-{esc(status)}"></span><span class="metric-lab">{esc(m["label"])}</span></div>'
+                f'<div class="metric-head"><span class="dot dot-{esc(status)}"></span><span class="metric-lab">{esc_vis(m["label"])}</span></div>'
                 f'<div class="metric-val">{esc(val_s)}{esc(u) if u else ""}</div>'
                 f'<div class="metric-usu">{esc(usu)}</div>'
                 "</div>"
             )
 
-        drv_html = "".join(f"<li>{esc(d)}</li>" for d in (today.get("drivers") or [])[:4])
-        ton_html = "".join(f"<li>{esc(t)}</li>" for t in (today.get("tonight") or [])[:4])
+        drv_html = "".join(f"<li>{esc_vis(d)}</li>" for d in (today.get("drivers") or [])[:4])
+        ton_html = "".join(f"<li>{esc_vis(t)}</li>" for t in (today.get("tonight") or [])[:4])
         return (
             '<section id="today" class="sec">'
             '<div class="card hero">'
@@ -247,17 +389,17 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
             '<div class="hero-summary">'
             f'<div class="eyebrow">Today &middot; {esc(today.get("date"))}</div>'
             f'<div class="band-headline band-text-{esc(band)}">{esc(band.capitalize())}</div>'
-            f'<p class="verdict">{esc(today.get("verdict"))}</p>'
+            f'<p class="verdict">{esc_vis(today.get("verdict"))}</p>'
             f'<div class="hero-pills">{"".join(pills)}</div>'
             "</div></div>"
             + sick_html
-            + (f'<div class="metric-grid">{"".join(tiles)}</div>' if tiles else "")
+            + vitals_html
+            + (f'<div class="metric-grid">{"".join(extra_tiles[:6])}</div>' if extra_tiles else "")
             + (f'<div class="hero-block"><div class="subhead">What is driving today</div><ul class="clean-list">{drv_html}</ul></div>' if drv_html else "")
             + (f'<div class="hero-block tonight-box"><div class="subhead">Tonight</div><ul class="action-list">{ton_html}</ul></div>' if ton_html else "")
             + "</div></section>"
         )
 
-    # Activity-only fallback hero (e.g. Strava only)
     act_sum = ctx.get("activities_summary") or {}
     last_date = df["date"].max().strftime("%Y-%m-%d") if (df is not None and not df.empty) else EN_DASH
     return (
@@ -274,51 +416,70 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
     )
 
 
-def _render_sparklines(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
+def _render_sparklines(df: pd.DataFrame, ctx: dict[str, Any] | None = None) -> str:
     if df is None or df.empty:
         return ""
     tail = df.tail(30)
-    cards = []
     specs = [
-        ("hrv", "Overnight HRV", "ms", 0, "var(--good)"),
-        ("rhr", "Resting HR", "bpm", 0, "var(--bad)"),
-        ("score", "Sleep score", "pts", 0, "var(--accent)"),
-        ("in_bed_h", "Time in bed", "h", 1, "var(--teal)"),
-        ("day_steps", "Daily steps", "", 0, "var(--accent)"),
-        ("run_miles_7d", "7d run miles", "mi", 1, "var(--amber)"),
+        ("hrv", "Overnight HRV", "ms", True, 0),
+        ("rhr", "Resting HR", "bpm", False, 0),
+        ("score", "Sleep score", "pts", True, 0),
+        ("sleep_stress", "Sleep stress", "", False, 0),
+        ("in_bed_h", "Time in bed", "h", True, 1),
+        ("day_steps", "Daily steps", "", True, 0),
     ]
-    for col, lab, unit, nd, color in specs:
+    rec_ctx = (ctx or {}).get("recovery") if isinstance(ctx, dict) else None
+    baselines = _usual_ranges_for_vitals(df, [c for c, *_ in specs], rec_ctx)
+    cards = []
+    for col, lab, unit, hi_good, nd in specs:
         if col not in tail.columns:
             continue
-        s = pd.to_numeric(tail[col], errors="coerce").dropna()
-        if len(s) < 5 or (col == "run_miles_7d" and s.max() == 0):
+        vals = [_num(v) for v in tail[col].tolist()]
+        valid = [v for v in vals if v is not None]
+        if len(valid) < 5:
             continue
-        svg = _svg_sparkline(s.tolist(), color=color)
+        med, p10, p90 = baselines.get(col, (None, None, None))
+        svg = _svg_sparkline(vals, p10, med, p90, lab, hi_good=hi_good)
         if not svg:
             continue
-        latest = f"{s.iloc[-1]:,.{nd}f}{(' ' + unit) if unit else ''}"
-        med = f"30d med {s.median():,.{nd}f}"
+        u_sp = (" " + unit) if unit else ""
+        latest = f"{valid[-1]:,.{nd}f}{u_sp}"
+        if p10 is not None and p90 is not None:
+            foot = f"normal {_fmt(p10, nd)}{EN_DASH}{_fmt(p90, nd)}{u_sp}"
+        else:
+            foot = f"30d med {float(np.median(valid)):,.{nd}f}"
         cards.append(
             '<div class="spark-card">'
             f'<div class="spark-top"><span class="spark-lab">{esc(lab)}</span><span class="spark-val">{esc(latest)}</span></div>'
-            f'{svg}<div class="spark-foot">{esc(med)}</div></div>'
+            f'{svg}<div class="spark-foot">{esc(foot)}</div></div>'
         )
     if not cards:
         return ""
     return (
         '<section class="sec">'
-        '<div class="sec-head"><h2>Last 30 days</h2><span class="sec-note">Rolling personal trends</span></div>'
+        '<div class="sec-head"><h2>Last 30 days</h2><span class="sec-note">Shaded band = your usual clean-home normal range</span></div>'
         f'<div class="spark-grid">{"".join(cards)}</div>'
         "</section>"
     )
 
 
+def _lede(f: Finding) -> str:
+    if f.extra.get("lede"):
+        return _humanize_visible(f.extra["lede"])
+    t = _humanize_visible(f.text)
+    first = _SENT_SPLIT.split(t, maxsplit=1)[0].strip()
+    if len(first) > 220:
+        first = first[:205].rsplit(" ", 1)[0].rstrip(",;:") + "\u2026"
+    return first if first.endswith((".", "\u2026", ")")) else first + "."
+
+
 def _finding_card(f: Finding, include_chart: bool = True) -> str:
     conf_cls = f"chip-{f.confidence}"
     chart_html = ""
-    if include_chart and isinstance(f.chart, dict):
-        if f.chart.get("type") == "bins":
-            chart_html = _svg_bins_chart(f.chart)
+    if include_chart and isinstance(f.chart, dict) and f.chart.get("type") == "bins":
+        chart_html = _svg_bins_chart(f.chart)
+    title_txt = f.extra.get("plain_title") or f.title
+    lede_txt = _lede(f)
     det_html = ""
     if f.details:
         lis = "".join(f"<li>{esc(d)}</li>" for d in f.details[:10])
@@ -330,29 +491,42 @@ def _finding_card(f: Finding, include_chart: bool = True) -> str:
         f'<span class="chip {esc(conf_cls)}">{esc(f.confidence)}</span>'
         + (f'<span class="chip chip-muted">{esc(f.n_text)}</span>' if f.n_text else "")
         + "</div>"
-        f"<h3>{esc(f.title)}</h3>"
-        f'<p class="lede">{esc(f.text)}</p>'
+        f"<h3>{esc_vis(title_txt)}</h3>"
+        f'<p class="lede">{esc_vis(lede_txt)}</p>'
         + (f'<div class="chart">{chart_html}</div>' if chart_html else "")
         + det_html
         + "</article>"
     )
 
 
-def _render_insights(findings: list[Finding]) -> str:
+def _render_insights(df: pd.DataFrame, findings: list[Finding], ctx: dict[str, Any], activities: list[dict[str, Any]] | None = None) -> tuple[str, dict[str, Any] | None]:
+    deep_data = ctx.get("deep_insights") if isinstance(ctx, dict) else None
+    if not isinstance(deep_data, dict) or not deep_data.get("cards"):
+        if deep_data is None and df is not None and not df.empty:
+            try:
+                deep_data = compute_cards_from_frames(df, activities=activities)
+            except Exception:
+                deep_data = None
+
+    if isinstance(deep_data, dict) and deep_data.get("cards"):
+        sec = render_deep_insights_section(deep_data, max_visible=8)
+        if sec:
+            return sec, deep_data
+
     ranked = sorted(
-        [f for f in findings if f.confidence in ("high", "medium", "lead") and f.id != "rec_today"],
+        [f for f in findings if f.confidence in ("high", "medium", "lead") and f.id != "rec_today" and not f.extra.get("no_headline")],
         key=lambda f: -f.rank,
     )
     if not ranked:
         ranked = [f for f in findings if f.confidence == "info" and f.id not in ("rec_today", "rec_last30")][:4]
     if not ranked:
-        return ""
+        return "", deep_data
     cards = "".join(_finding_card(f, include_chart=True) for f in ranked[:6])
     return (
         '<section id="insights" class="sec">'
         '<div class="sec-head"><h2>Personal insights</h2><span class="sec-note">Statistically checked against your own baseline (block bootstrap + FDR)</span></div>'
         f"{cards}</section>"
-    )
+    ), deep_data
 
 
 def _render_week(ctx: dict[str, Any]) -> str:
@@ -363,7 +537,7 @@ def _render_week(ctx: dict[str, Any]) -> str:
     targets = rhy.get("targets") or {}
     dow_svg = _svg_dow_chart(rhy.get("dow") or [])
     rows_html = "".join(
-        f"<tr><td><strong>{esc(r['day'])}</strong></td><td>{esc(r['run'])}</td><td>{esc(r['bed'])}</td><td>{esc(r['note'])}</td></tr>"
+        f"<tr><td><strong>{esc(r['day'])}</strong></td><td>{esc(r['run'])}</td><td>{esc(r['bed'])}</td><td>{esc_vis(r['note'])}</td></tr>"
         for r in ideal
     )
     return (
@@ -385,10 +559,7 @@ def _render_week(ctx: dict[str, Any]) -> str:
 def _render_skipped(skipped: list[SkippedModule]) -> str:
     if not skipped:
         return ""
-    items = "".join(
-        f"<li><strong>{esc(s.label)}:</strong> {esc(s.reason)}</li>"
-        for s in skipped
-    )
+    items = "".join(f"<li><strong>{esc(s.label)}:</strong> {esc_vis(s.reason)}</li>" for s in skipped)
     return (
         '<section class="sec">'
         '<div class="card dir-neutral">'
@@ -398,8 +569,13 @@ def _render_skipped(skipped: list[SkippedModule]) -> str:
     )
 
 
-def _render_details(df: pd.DataFrame, findings: list[Finding], ctx: dict[str, Any]) -> str:
+def _render_details(df: pd.DataFrame, findings: list[Finding], deep_data: dict[str, Any] | None = None) -> str:
     drawers: list[str] = []
+    if isinstance(deep_data, dict) and deep_data.get("cards"):
+        extra = render_extra_deep_cards_drawer(deep_data, start_index=8)
+        if extra:
+            drawers.append(extra)
+
     by_mod: dict[str, list[Finding]] = {}
     for f in findings:
         if f.id == "rec_today":
@@ -500,15 +676,31 @@ svg { display: block; width: 100%; height: auto; }
 .stat-pill.bad { background: var(--bad-soft); color: var(--bad); }
 .stat-pill.neutral { background: var(--surface-2); color: var(--ink-2); }
 .callout { margin-top: 12px; padding: 10px 12px; border-radius: 12px; font-size: 13.5px; display: flex; flex-direction: column; gap: 2px; }
-.callout-amber { background: var(--amber-soft); border: 1px solid rgba(184,107,17,0.3); }
-.callout-bad { background: var(--bad-soft); border: 1px solid rgba(184,58,58,0.3); }
+.callout-amber { background: var(--amber-soft); border: 1px solid rgba(250,204,21,0.3); }
+.callout-bad { background: var(--bad-soft); border: 1px solid rgba(251,113,133,0.35); }
 .ctx-strip { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
-.metric-grid { margin-top: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-@media (min-width: 360px) { .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.vital-list { margin-top: 14px; display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 640px) { .vital-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; } }
+.vital-row { background: var(--surface-2); border-radius: 12px; padding: 9px 11px; }
+.vital-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.vital-lab { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.vital-right { display: inline-flex; align-items: center; gap: 6px; }
+.vital-val { font-size: 16px; font-weight: 700; color: var(--ink); }
+.vital-badge { font-size: 10.5px; font-weight: 700; padding: 1.5px 7px; border-radius: 999px; }
+.badge-better { background: var(--good-soft); color: var(--good); }
+.badge-normal { background: var(--teal-soft); color: var(--teal); }
+.badge-off { background: var(--bad-soft); color: var(--bad); }
+.vbar-track { position: relative; height: 8px; border-radius: 999px; background: rgba(255,255,255,0.07); margin: 7px 0 5px; overflow: hidden; }
+.vbar-band { position: absolute; top: 0; bottom: 0; background: rgba(56, 189, 248, 0.25); border-radius: 999px; }
+.vbar-usual { position: absolute; top: 1px; bottom: 1px; width: 2px; background: var(--ink-2); opacity: 0.7; transform: translateX(-1px); }
+.vbar-dot { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%; transform: translate(-50%, -50%); border: 1.5px solid var(--bg); }
+.vital-sub { font-size: 11px; color: var(--muted); }
+.metric-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 480px) { .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .metric-tile { background: var(--surface-2); border-radius: 12px; padding: 9px 10px; min-width: 0; }
 .metric-head { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; }
 .metric-lab { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.metric-val { font-size: 17px; font-weight: 700; color: var(--ink); line-height: 1.2; }
+.metric-val { font-size: 16px; font-weight: 700; color: var(--ink); line-height: 1.2; }
 .metric-usu { font-size: 11px; color: var(--muted); margin-top: 2px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
 .dot-better { background: var(--good); } .dot-normal { background: var(--teal); } .dot-off { background: var(--bad); }
@@ -521,10 +713,16 @@ svg { display: block; width: 100%; height: auto; }
 .spark-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 540px) { .spark-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .spark-card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; box-shadow: var(--shadow); }
-.spark-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+.spark-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; gap: 4px; }
 .spark-lab { font-size: 12px; font-weight: 600; color: var(--muted); }
 .spark-val { font-size: 15px; font-weight: 700; color: var(--ink); }
 .spark-foot { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.insights-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+@media (min-width: 720px) { .insights-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.insights-grid .card { margin: 0; display: flex; flex-direction: column; }
+.insight-card .chart { margin: 8px 0 6px; }
+.ins-action { margin-top: auto; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13.5px; color: var(--ink-2); }
+.ins-action strong { color: var(--teal); }
 .card-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
 .mod-pill { font-size: 11px; font-weight: 650; color: var(--ink-2); background: var(--surface-2); padding: 2px 8px; border-radius: 6px; }
 .chip { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
@@ -547,6 +745,25 @@ th { font-size: 11px; text-transform: uppercase; color: var(--muted); }
 .drawer-count { font-size: 12px; color: var(--muted); font-weight: 500; }
 .drawer-body { padding: 0 12px 12px; }
 .footer-note { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+/* SVG theme colors */
+.svg-muted { fill: var(--muted); }
+.svg-label { fill: var(--ink-2); }
+.svg-good { fill: var(--good); }
+.svg-bad { fill: var(--bad); }
+.svg-amber { fill: var(--amber); }
+.svg-teal { fill: var(--teal); }
+.svg-accent { fill: var(--accent); }
+.svg-neutral { fill: var(--neutral); }
+.svg-line-good { stroke: var(--good); }
+.svg-line-bad { stroke: var(--bad); }
+.svg-line-amber { stroke: var(--amber); }
+.svg-line-accent { stroke: var(--accent); }
+.svg-spark-line { stroke: var(--teal); }
+.svg-band { fill: rgba(56, 189, 248, 0.16); }
+.svg-grid { stroke: var(--grid); stroke-width: 1; }
+.svg-grid-dash { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 3; }
+.svg-axis { stroke: var(--line-strong); stroke-width: 1.2; }
+.svg-shade-amber { fill: rgba(250, 204, 21, 0.12); }
 """
 
 
@@ -581,6 +798,8 @@ def render_report_html(
             if flags.get("has_race"):
                 universe_nav += '<a class="nav-pill" href="#races">Replay</a>'
 
+    insights_html, deep_data = _render_insights(df, findings, ctx, activities=activities)
+
     body = (
         '<header class="topbar"><div class="topbar-inner">'
         '<div class="brand-row">'
@@ -600,10 +819,10 @@ def render_report_html(
         + extra_section_html
         + _render_today(df, ctx)
         + _render_sparklines(df, ctx)
-        + _render_insights(findings)
+        + insights_html
         + _render_week(ctx)
         + _render_skipped(skipped)
-        + _render_details(df, findings, ctx)
+        + _render_details(df, findings, deep_data=deep_data)
         + '<footer class="footer-note">'
         "Generated locally on your device. No health data is uploaded anywhere unless you run Ask Aura with an external LLM. "
         "Aura is an informational wellness tool, not a medical device."
@@ -646,9 +865,8 @@ def render_findings_markdown(
 
 
 def findings_to_json(findings: list[Finding]) -> list[dict[str, Any]]:
-    out = []
-    for f in findings:
-        out.append({
+    return [
+        {
             "id": f.id,
             "module": f.module,
             "title": f.title,
@@ -656,8 +874,9 @@ def findings_to_json(findings: list[Finding]) -> list[dict[str, Any]]:
             "confidence": f.confidence,
             "n_text": f.n_text,
             "direction": f.direction,
-        })
-    return out
+        }
+        for f in findings
+    ]
 
 
 def write_report_bundle(

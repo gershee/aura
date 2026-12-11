@@ -64,6 +64,7 @@ def _metric_baseline_stats(
     col: str,
     clean_arr: np.ndarray,
 ) -> tuple[float | None, float | None, float | None]:
+    """Compute (median, p10, p90) from trailing 60 clean_home nights ending t-3, with graceful fallback."""
     if col not in df.columns:
         return None, None, None
     end_excl = max(0, t - BASE_GAP + 1)
@@ -81,6 +82,57 @@ def _metric_baseline_stats(
     med = float(np.median(vals))
     p10, p90 = np.percentile(vals, [10.0, 90.0])
     return med, float(p10), float(p90)
+
+
+def _resolve_today_idx(work: pd.DataFrame) -> int:
+    """Index of the latest night with sleep data (matching recovery.run)."""
+    if "sleep_present" in work.columns:
+        present = np.where((pd.to_numeric(work["sleep_present"], errors="coerce").fillna(0.0) == 1.0).to_numpy())[0]
+        if len(present):
+            return int(present[-1])
+    return len(work) - 1
+
+
+def vital_status(
+    val: float | None,
+    p10: float | None,
+    p90: float | None,
+    good_hi: bool,
+) -> str:
+    """Classify a single vital against its personal normal band (p10..p90)."""
+    if val is None or p10 is None or p90 is None:
+        return "normal"
+    if good_hi:
+        if val < p10:
+            return "off"
+        if val > p90:
+            return "better"
+    else:
+        if val > p90:
+            return "off"
+        if val < p10:
+            return "better"
+    return "normal"
+
+
+def vital_usual_ranges(
+    df: pd.DataFrame | None,
+    cols: list[str] | tuple[str, ...],
+) -> dict[str, tuple[float | None, float | None, float | None]]:
+    """Compute (usual_median, p10, p90) for each vital using the canonical Today baseline.
+
+    Shared by Today hero range bars, signal-off verdicts, and sparkline shaded bands.
+    """
+    if df is None or not len(df):
+        return {c: (None, None, None) for c in cols}
+    work = df.sort_values("date").reset_index(drop=True) if "date" in df.columns else df.reset_index(drop=True)
+    clean_arr = (
+        work["clean_home"].fillna(False).astype(bool).to_numpy()
+        if "clean_home" in work.columns
+        else np.ones(len(work), dtype=bool)
+    )
+    today_idx = _resolve_today_idx(work)
+    return {c: _metric_baseline_stats(work, today_idx, c, clean_arr) for c in cols}
 
 
 def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
@@ -210,20 +262,15 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
             continue
         val = _clean_float(work.loc[today_idx, key], nd)
         med, p10, p90 = _metric_baseline_stats(work, today_idx, key, clean_arr)
-        status = "normal"
-        if val is not None and p10 is not None and p90 is not None:
-            if good_hi:
-                status = "off" if val < p10 else ("better" if val > p90 else "normal")
-            else:
-                status = "off" if val > p90 else ("better" if val < p10 else "normal")
+        status = vital_status(val, p10, p90, good_hi)
         item = {
             "key": key,
             "label": label,
             "unit": unit,
             "value": val,
-            "usual": _clean_float(med, nd),
-            "p10": _clean_float(p10, nd),
-            "p90": _clean_float(p90, nd),
+            "usual": med,
+            "p10": p10,
+            "p90": p90,
             "status": status,
             "better": good_hi,
         }
@@ -298,6 +345,7 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
         "date": today_date.strftime("%Y-%m-%d"),
         "band": today_band,
         "verdict": verdict,
+        "last_night_off": int(core_off),
         "debt": round(today_debt, 1),
         "trend_7d": round(trend_7d, 1),
         "nights_to_clear": int(nights_to_clear),
@@ -329,7 +377,13 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
             n_text=f"as of {today_ctx['date']}",
             direction="good" if today_band == "recovered" else ("bad" if today_band in ("strained", "depleted") else "neutral"),
             actionable=True,
-            details=[f"{m['label']}: {m['value']} {m['unit']} (usual {m['usual']})" for m in metrics_list if m["value"] is not None],
+            details=[
+                f"{m['label']}: {m['value']} {m['unit']} (usual {m['usual']:.1f})"
+                if m["usual"] is not None
+                else f"{m['label']}: {m['value']} {m['unit']}"
+                for m in metrics_list
+                if m["value"] is not None
+            ],
             extra={"band": today_band, "debt": round(today_debt, 1)},
         )
     ]

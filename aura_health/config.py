@@ -104,10 +104,19 @@ class PrivacyConfig:
 
 
 @dataclass
+class ContextConfig:
+    lat: float | None = None
+    lon: float | None = None
+    tz_name: str = ""
+    calendar_ics: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AuraConfig:
     llm: LLMConfig = field(default_factory=LLMConfig)
     sources: SourceConfig = field(default_factory=SourceConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    context: ContextConfig = field(default_factory=ContextConfig)
 
 
 def _parse_toml_fallback(text: str) -> dict[str, Any]:
@@ -163,12 +172,15 @@ def load_config(path: Path | None = None) -> AuraConfig:
     llm_raw = data.get("llm") or {}
     src_raw = data.get("sources") or {}
     priv_raw = data.get("privacy") or {}
+    ctx_raw = data.get("context") or {}
 
-    tz_val = src_raw.get("home_tz_offset")
-    try:
-        tz_offset = float(tz_val) if tz_val is not None and tz_val != "" else None
-    except (TypeError, ValueError):
-        tz_offset = None
+    def _opt_float(val: Any) -> float | None:
+        try:
+            return float(val) if val is not None and val != "" else None
+        except (TypeError, ValueError):
+            return None
+
+    tz_offset = _opt_float(src_raw.get("home_tz_offset"))
 
     def _priv_float(key: str, default: float) -> float:
         try:
@@ -201,6 +213,12 @@ def load_config(path: Path | None = None) -> AuraConfig:
             enabled=priv_enabled,
             trim_m=max(0.0, _priv_float("trim_m", 300.0)),
             privacy_radius_m=max(0.0, _priv_float("privacy_radius_m", 500.0)),
+        ),
+        context=ContextConfig(
+            lat=_opt_float(ctx_raw.get("lat")),
+            lon=_opt_float(ctx_raw.get("lon")),
+            tz_name=str(ctx_raw.get("tz_name", "") or ""),
+            calendar_ics=[str(s) for s in (ctx_raw.get("calendar_ics") or []) if str(s).strip()],
         ),
     )
 
@@ -237,8 +255,20 @@ def save_config(cfg: AuraConfig, path: Path | None = None) -> Path:
         f"enabled = {'true' if cfg.privacy.enabled else 'false'}",
         f"trim_m = {cfg.privacy.trim_m:g}",
         f"privacy_radius_m = {cfg.privacy.privacy_radius_m:g}",
-        "",
     ])
+    if cfg.context.lat is not None or cfg.context.lon is not None or cfg.context.tz_name or cfg.context.calendar_ics:
+        cal_items = ", ".join(_toml_str(s) for s in cfg.context.calendar_ics)
+        lines.extend([
+            "",
+            "[context]",
+            f"tz_name = {_toml_str(cfg.context.tz_name)}",
+            f"calendar_ics = [{cal_items}]",
+        ])
+        if cfg.context.lat is not None:
+            lines.append(f"lat = {cfg.context.lat}")
+        if cfg.context.lon is not None:
+            lines.append(f"lon = {cfg.context.lon}")
+    lines.append("")
     p.write_text("\n".join(lines), encoding="utf-8")
     try:
         os.chmod(p, 0o600)

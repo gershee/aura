@@ -19,6 +19,7 @@ from .report import findings_to_json, write_report_bundle
 from .server import create_server
 from .setup_wizard import run_setup
 from .sources import SourceResult, get_adapter
+from .sources.synthetic import DEFAULT_DEMO_DAYS
 from .universe import write_universe_html
 
 
@@ -127,7 +128,7 @@ def _cmd_universe(args: argparse.Namespace) -> int:
             df, _details, acts = load_normalized(base)
         except FileNotFoundError:
             adapter = get_adapter("demo")
-            adapter.pull(raw_dir(base), days=240)
+            adapter.pull(raw_dir(base), days=DEFAULT_DEMO_DAYS)
             res = adapter.normalize(raw_dir(base))
             df, details, acts = merge_sources([res])
             save_normalized(df, details, acts, base_dir=base)
@@ -215,7 +216,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         df, details, acts = load_normalized(base)
     except FileNotFoundError:
         if args.demo:
-            _cmd_demo(argparse.Namespace(days=240, out=None, no_open=True))
+            _cmd_demo(argparse.Namespace(days=DEFAULT_DEMO_DAYS, out=None, no_open=True))
             df, details, acts = load_normalized(base)
         else:
             print("No normalized data found. Run 'aura pull' or 'aura demo' first.", file=sys.stderr)
@@ -326,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_uni.set_defaults(func=_cmd_universe)
 
     sp_demo = sub.add_parser("demo", help="Generate synthetic demo data and open a sample report")
-    sp_demo.add_argument("--days", type=int, default=240)
+    sp_demo.add_argument("--days", type=int, default=DEFAULT_DEMO_DAYS)
     sp_demo.add_argument("--out", default=None)
     sp_demo.add_argument("--no-open", action="store_true")
     sp_demo.set_defaults(func=_cmd_demo)

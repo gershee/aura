@@ -13,9 +13,14 @@ import numpy as np
 import pandas as pd
 
 from ..config import ensure_private_dir
+from ..context import approx_daylight_hours
 from ..geo import MI_METERS, encode_polyline, haversine_m
 from ..schema import fmt_clock
 from . import SourceAdapter, SourceResult
+
+DEFAULT_DEMO_DAYS = 1120
+DEFAULT_DEMO_END = dt.date(2026, 11, 15)
+DEFAULT_DEMO_SEED = 202601
 
 # Synthetic city centers and trailheads (public waterfronts/parks only; zero real user routes)
 _CITY_PROFILES: dict[str, dict[str, Any]] = {
@@ -90,15 +95,12 @@ def _route_points_for_city(
     wobble = 0.14 if (variant % 3 == 0) else 0.08
     harm = 2 + (variant % 3)
 
-    # Unit parametric closed loop starting & ending near (0, 0)
     raw_xy: list[tuple[float, float]] = []
     for k in range(n_pts):
         t = 2.0 * math.pi * (k / (n_pts - 1))
-        # Shifted ellipse + gentle park bends so start is at (0, 0)
         r_mod = 1.0 + wobble * math.sin(harm * t + 0.5) + 0.06 * math.cos((harm + 1) * t)
         ux = (1.0 - math.cos(t)) * r_mod
         uy = aspect * math.sin(t) * r_mod
-        # Grid-like turn flattening on every 4th variant
         if variant % 4 == 2:
             ux = math.copysign(abs(ux) ** 0.85, ux)
             uy = math.copysign(abs(uy) ** 0.85, uy)
@@ -125,17 +127,15 @@ def _make_marathon_payload(
 ) -> tuple[dict[str, Any], float, float, float, float]:
     """Create a 26.22-mile synthetic marathon activity with per-second HR and track_stream."""
     miles = 26.22
-    dur_min = 224.8  # ~8:34/mi
+    dur_min = 224.8
     dur_sec = int(round(dur_min * 60))
     pts_full = _route_points_for_city("boston", miles=miles, variant=7, from_home=False, n_pts=520)
 
-    # Cumulative distances along pts_full
     cum_m = [0.0]
     for i in range(1, len(pts_full)):
         cum_m.append(cum_m[-1] + haversine_m(pts_full[i - 1][0], pts_full[i - 1][1], pts_full[i][0], pts_full[i][1]))
     total_m = cum_m[-1] or (miles * MI_METERS)
 
-    # Per-second HR curve: warmup 138 -> steady 154 -> cardiac drift 168 -> final kick 179
     t_frac = np.linspace(0.0, 1.0, dur_sec)
     hr_curve = (
         139.0
@@ -187,7 +187,7 @@ def _generate_historical_gps_activities(
     window_start: dt.date,
     rng: np.random.Generator,
 ) -> list[dict[str, Any]]:
-    """Generate ~3.0 years of pre-window GPS runs and rides across Chicago, Seattle, Denver, London, Vancouver."""
+    """Fallback multi-city GPS history used only when days < 730 in short unit tests."""
     hist_days = 1095
     hist_start = window_start - dt.timedelta(days=hist_days)
     acts: list[dict[str, Any]] = []
@@ -196,8 +196,6 @@ def _generate_historical_gps_activities(
         d = hist_start + dt.timedelta(days=i)
         dow = d.weekday()
         frac = i / hist_days
-
-        # City eras over the 3 pre-window years + brief travel trips
         if 180 <= i <= 192 or 710 <= i <= 722:
             city = "denver"
         elif 420 <= i <= 426:
@@ -226,7 +224,6 @@ def _generate_historical_gps_activities(
 
         if did_run:
             pace = float(np.clip(9.25 - 0.45 * frac + rng.normal(0.0, 0.30), 7.45, 10.6))
-            # Occasional fast 5K / 10K effort for Hall of Fame variety
             name = "Morning Run"
             if i in (240, 560, 910):
                 mi = 6.22 if i == 560 else 3.12
@@ -286,33 +283,51 @@ def _generate_historical_gps_activities(
                 "polyline": encode_polyline(pts, 5),
                 "start_latlng": [pts[0][0], pts[0][1]],
             })
-
     return acts
 
 
 def generate_synthetic_data(
-    days: int = 240,
+    days: int = DEFAULT_DEMO_DAYS,
     end_date: dt.date | None = None,
-    seed: int = 202601,
+    seed: int = DEFAULT_DEMO_SEED,
 ) -> SourceResult:
-    """Generate realistic multi-metric health data and multi-year GPS routes without any real user records."""
+    """Generate realistic multi-year health, weather, and GPS data without any real user records."""
     rng = np.random.default_rng(seed)
-    end_d = end_date or dt.date.today()
+    end_d = end_date or DEFAULT_DEMO_END
     start_d = end_d - dt.timedelta(days=days - 1)
     dates = [start_d + dt.timedelta(days=i) for i in range(days)]
 
-    # Pick deterministic travel window and 2 illness-like windows well inside span
-    travel_start = max(35, days // 4)
-    travel_days = set(range(travel_start, min(days - 10, travel_start + 5)))
-    sick1_start = max(70, days // 2)
-    sick2_start = max(110, days - 35)
-    sick_days = set(range(sick1_start, min(days - 5, sick1_start + 3))) | set(
-        range(sick2_start, min(days - 3, sick2_start + 3))
-    )
-    sick_lead_days = {sick1_start - 1, sick2_start - 1}
+    long_span = days >= 730
 
-    # Pick one Sunday inside window (away from sick/travel) for the marathon race replay
-    target_m = max(18, min(days - 12, days // 3))
+    # Schedule travel windows and illness-like episodes
+    if long_span:
+        travel_starts = [int(days * 0.14), int(days * 0.36), int(days * 0.58), int(days * 0.78), int(days * 0.91)]
+        travel_map: dict[int, tuple[str, float]] = {}
+        trip_cities = [("denver", -7.0), ("london", 0.0), ("vancouver", -8.0), ("denver", -7.0), ("london", 0.0)]
+        for ts, (tc, tz_v) in zip(travel_starts, trip_cities):
+            for k in range(ts, min(days - 8, ts + 5)):
+                travel_map[k] = (tc, tz_v)
+        travel_days = set(travel_map.keys())
+
+        sick_starts = [int(days * 0.18), int(days * 0.34), int(days * 0.50), int(days * 0.66), int(days * 0.82), days - 26]
+        sick_days: set[int] = set()
+        sick_lead_days: set[int] = set()
+        for ss in sick_starts:
+            if 20 <= ss < days - 4:
+                for k in range(ss, min(days - 2, ss + 3)):
+                    sick_days.add(k)
+                sick_lead_days.add(ss - 1)
+    else:
+        travel_start = max(35, days // 4)
+        travel_days = set(range(travel_start, min(days - 10, travel_start + 5)))
+        travel_map = {k: ("denver", -7.0) for k in travel_days}
+        sick1_start = max(70, days // 2)
+        sick2_start = max(110, days - 35)
+        sick_days = set(range(sick1_start, min(days - 5, sick1_start + 3))) | set(range(sick2_start, min(days - 3, sick2_start + 3)))
+        sick_lead_days = {sick1_start - 1, sick2_start - 1}
+
+    # Marathon Sunday inside recent window
+    target_m = max(18, days - 75) if long_span else max(18, min(days - 12, days // 3))
     race_idx: int | None = None
     for offset in range(0, 14):
         cand = target_m + offset
@@ -322,10 +337,16 @@ def generate_synthetic_data(
     if race_idx is None and days >= 14:
         race_idx = min(days - 7, max(7, days // 3))
 
-    # Pre-window multi-year GPS history (Chicago -> Seattle -> Boston + Denver/London/Vancouver trips)
-    activities: list[dict[str, Any]] = _generate_historical_gps_activities(start_d, rng)
+    activities: list[dict[str, Any]] = [] if long_span else _generate_historical_gps_activities(start_d, rng)
 
-    # First pass: generate daytime schedule (runs, steps, stress, bedtimes)
+    # Astronomical daylight + synthetic weather
+    daylight_arr = approx_daylight_hours(pd.Series(dates), 42.1)
+    doy_arr = np.array([d.timetuple().tm_yday for d in dates], dtype=float)
+    wx_tmean = np.clip(56.0 + 23.0 * np.sin(2.0 * math.pi * (doy_arr - 108.0) / 365.24) + rng.normal(0.0, 5.5, size=days), 16.0, 93.0)
+    wx_dew = np.clip(wx_tmean - rng.uniform(7.0, 19.0, size=days), 10.0, 74.0)
+    wx_night_temp = wx_tmean - rng.uniform(7.0, 14.0, size=days)
+    wx_day_precip = np.where(rng.random(days) < 0.22, rng.exponential(5.5, size=days), 0.0)
+
     run_miles = np.zeros(days, dtype=float)
     run_min = np.zeros(days, dtype=float)
     run_load = np.zeros(days, dtype=float)
@@ -335,7 +356,7 @@ def generate_synthetic_data(
     run_evening = np.zeros(days, dtype=float)
     run_n = np.zeros(days, dtype=float)
     cycling_min = np.zeros(days, dtype=float)
-    other_min = np.zeros(days, dtype=float)
+    yoga_min = np.zeros(days, dtype=float)
     day_steps = np.zeros(days, dtype=float)
     day_stress = np.zeros(days, dtype=float)
     bed_h18 = np.zeros(days, dtype=float)
@@ -343,28 +364,36 @@ def generate_synthetic_data(
     tz_offset = np.full(days, -5.0, dtype=float)
 
     for i, d in enumerate(dates):
-        dow = d.weekday()  # 0=Mon..6=Sun
+        dow = d.weekday()
+        frac = i / max(1, days - 1)
         is_travel = i in travel_days
         is_sick = i in sick_days
+        dl_c = float(daylight_arr[i] - 12.1)
 
         if is_travel:
-            tz_offset[i] = -7.0
-        elif 3 <= d.month <= 10:
-            tz_offset[i] = -4.0
+            city, tz_v = travel_map[i]
+            tz_offset[i] = tz_v
         else:
-            tz_offset[i] = -5.0
+            if long_span:
+                city = "chicago" if frac < 0.44 else ("seattle" if frac < 0.80 else "boston")
+            else:
+                city = "boston"
+            tz_offset[i] = (-4.0 if 3 <= d.month <= 10 else -5.0)
 
-        # Bedtime (hours after 18:00): Friday/Saturday nights tend later
-        # Note: row i is wake date D, so row i's bedtime happened on evening D-1.
+        # Bedtime: Fri/Sat nights later by ~1.05 h + mild daylight shift
         prev_dow = (d - dt.timedelta(days=1)).weekday()
-        base_bed = 4.6 + (1.35 if prev_dow == 4 else 0.7 if prev_dow == 5 else 0.0)
+        base_bed = 4.55 + (1.15 if prev_dow == 4 else (0.95 if prev_dow == 5 else 0.0)) + 0.12 * dl_c
         if is_travel:
-            base_bed += 0.8
-        bed_h18[i] = float(np.clip(base_bed + rng.normal(0.0, 0.55), 2.8, 8.6))
+            base_bed += 0.75
+        bed_h18[i] = float(np.clip(base_bed + rng.normal(0.0, 0.50), 2.8, 8.6))
 
-        # Time in bed (shorter if very late bedtime)
-        late_pen = max(0.0, bed_h18[i] - 5.5) * 0.45
-        in_bed_h[i] = float(np.clip(8.1 - late_pen + rng.normal(0.0, 0.45), 5.0, 9.8))
+        late_pen = max(0.0, bed_h18[i] - 5.5) * 0.42
+        in_bed_h[i] = float(np.clip(8.05 - late_pen + rng.normal(0.0, 0.42), 5.0, 9.8))
+
+        # 8-week training frequency cycle (2 to 5 runs/wk across blocks) + seasonal daylight modulation
+        block_idx = i // 56
+        block_mode = block_idx % 3  # 0=base, 1=build, 2=peak
+        freq_boost = (0.0 if block_mode == 0 else (0.20 if block_mode == 1 else 0.36)) + 0.04 * dl_c
 
         if race_idx is not None and i == race_idx:
             race_act, r_mi, r_min, r_hr, r_mx = _make_marathon_payload(d.isoformat(), rng)
@@ -375,35 +404,47 @@ def generate_synthetic_data(
             run_avg_hr[i] = r_hr
             run_max_hr[i] = r_mx
             run_elev_m[i] = float(race_act["elev_m"])
-            run_evening[i] = 0.0
             activities.append(race_act)
         else:
-            # Runs: Mon, Wed, Fri easy; Sun long run (>= 8 mi most weeks); Sat occasional cross-train; Denver runs on travel
             did_run = False
             mi = 0.0
             start_hr_clock = 7.5
-            city = "denver" if is_travel else "boston"
             if not is_sick:
                 if is_travel:
-                    if i in (travel_start + 1, travel_start + 3):
+                    if i % 3 == 1:
                         did_run = True
-                        mi = float(round(rng.uniform(4.2, 6.8), 2))
+                        mi = float(round(rng.uniform(4.0, 6.8), 2))
                         start_hr_clock = 8.0
-                elif dow == 6 and rng.random() < 0.82:
+                elif dow == 6 and rng.random() < np.clip(0.76 + 0.25 * freq_boost, 0.55, 0.94):
                     did_run = True
-                    mi = float(np.clip(9.2 + rng.normal(0.0, 1.4), 6.5, 13.5))
+                    mi = float(np.clip(9.3 + 0.3 * dl_c + rng.normal(0.0, 1.5), 6.2, 16.0))
                     start_hr_clock = 8.0
-                elif dow in (0, 2, 4) and rng.random() < 0.72:
+                elif dow in (0, 2, 4) and rng.random() < np.clip(0.56 + freq_boost, 0.35, 0.92):
                     did_run = True
-                    mi = float(np.clip(4.6 + rng.normal(0.0, 0.9), 2.8, 7.2))
-                    start_hr_clock = 18.2 if (dow == 2 and rng.random() < 0.4) else 7.5
+                    mi = float(np.clip(4.6 + 0.15 * dl_c + rng.normal(0.0, 1.0), 2.6, 8.2))
+                    start_hr_clock = 18.2 if (dow == 2 and rng.random() < 0.35) else 7.5
+                elif dow == 1 and block_mode == 2 and rng.random() < 0.55:
+                    did_run = True
+                    mi = float(np.clip(4.2 + rng.normal(0.0, 0.8), 2.6, 6.5))
+                    start_hr_clock = 7.25
 
             if did_run:
-                pace = float(np.clip(8.9 - 0.002 * i + rng.normal(0.0, 0.25), 7.8, 10.2))
+                # Temperature + block frequency shape pace at ~148 bpm
+                run_temp = float(wx_tmean[i] + (9.0 if start_hr_clock >= 14.0 else -5.0))
+                run_dew = float(wx_dew[i])
+                heat_slow = 0.42 if run_temp >= 80.0 else (0.18 if run_temp >= 74.0 else 0.0)
+                freq_fast = -0.35 * (0.0 if block_mode == 0 else (0.5 if block_mode == 1 else 1.0))
+                pace = float(np.clip(9.05 + freq_fast + heat_slow - 0.22 * frac + rng.normal(0.0, 0.22), 7.25, 10.6))
+                name = "Long Run" if mi >= 8.0 else ("Evening Run" if start_hr_clock >= 17.5 else "Morning Run")
+                if long_span and i in (int(days * 0.28), int(days * 0.55), int(days * 0.82)):
+                    mi = 6.22 if i == int(days * 0.55) else 3.12
+                    pace = 7.12 if i == int(days * 0.82) else 7.36
+                    name = "10K Tempo" if mi > 5.0 else "5K Time Trial"
+
                 dur_m = mi * pace
-                hr = float(np.clip(142.0 + (mi - 4.5) * 1.4 + rng.normal(0.0, 4.0), 128.0, 174.0))
-                mx = float(min(192.0, hr + rng.uniform(10.0, 22.0)))
-                elev = float(max(10.0, mi * rng.uniform(10.0, 24.0)))
+                hr = float(np.clip(146.0 + (mi - 4.5) * 1.1 + (4.5 if run_temp >= 80.0 else 0.0) + (12.0 if pace < 7.5 else 0.0) + rng.normal(0.0, 3.2), 132.0, 174.0))
+                mx = float(min(193.0, hr + rng.uniform(10.0, 22.0)))
+                elev = float(max(12.0, mi * rng.uniform(10.0, 28.0 if city == "denver" else 22.0)))
                 load = float(round(dur_m * ((hr - 60.0) / 85.0) * 1.6, 1))
                 run_n[i] = 1.0
                 run_miles[i] = round(mi, 2)
@@ -433,99 +474,158 @@ def generate_synthetic_data(
                     "elev_m": round(elev, 1),
                     "pace_min_mi": round(pace, 2),
                     "load": load,
-                    "name": "Long Run" if mi >= 8.0 else ("Evening Run" if end_clock >= 18.0 else "Morning Run"),
+                    "name": name,
+                    "wx_temp_f": round(run_temp, 1),
+                    "wx_dew_f": round(run_dew, 1),
                     "polyline": encode_polyline(pts, 5),
                     "start_latlng": [pts[0][0], pts[0][1]],
                 })
-            elif dow == 5 and not is_sick and not is_travel and rng.random() < 0.35:
-                cmin = float(round(rng.uniform(35.0, 65.0), 1))
-                cmi = round(cmin * 0.25, 2)
-                cycling_min[i] = cmin
-                pts = _route_points_for_city("boston", miles=cmi, variant=i + 1500, from_home=False, n_pts=48)
+            elif dow in (3, 5) and not is_sick and not is_travel:
+                # Cycling blocks vary across 16-week waves so 28d cycling hours vary meaningfully
+                cyc_wave = 0.5 + 0.4 * math.sin(2.0 * math.pi * i / 112.0)
+                if rng.random() < cyc_wave * 0.65:
+                    cmin = float(round(rng.uniform(42.0, 82.0), 1))
+                    cmi = round(cmin * 0.26, 2)
+                    cycling_min[i] = cmin
+                    pts = _route_points_for_city(city, miles=cmi, variant=i + 1500, from_home=False, n_pts=48)
+                    activities.append({
+                        "id": f"demo_ride_{d.isoformat()}",
+                        "source": "demo",
+                        "date": d.isoformat(),
+                        "start": f"{d.isoformat()}T10:00:00",
+                        "type": "cycling",
+                        "is_run": False,
+                        "miles": cmi,
+                        "min": cmin,
+                        "avg_hr": 135.0,
+                        "max_hr": 157.0,
+                        "elev_m": round(cmi * 13.0, 1),
+                        "pace_min_mi": None,
+                        "load": round(cmin * 1.1, 1),
+                        "name": "Aerobic Ride",
+                        "polyline": encode_polyline(pts, 5),
+                        "start_latlng": [pts[0][0], pts[0][1]],
+                    })
+
+        # Yoga sessions ~1-2x/week on non-race, non-sick days
+        if not is_sick and not is_travel and (race_idx is None or i != race_idx):
+            if (dow in (1, 3) and rng.random() < 0.34) or (dow == 5 and cycling_min[i] == 0 and rng.random() < 0.25):
+                ymin = float(round(rng.uniform(35.0, 55.0), 0))
+                yoga_min[i] = ymin
                 activities.append({
-                    "id": f"demo_ride_{d.isoformat()}",
+                    "id": f"demo_yoga_{d.isoformat()}",
                     "source": "demo",
                     "date": d.isoformat(),
-                    "start": f"{d.isoformat()}T10:00:00",
-                    "type": "cycling",
+                    "start": f"{d.isoformat()}T18:30:00",
+                    "type": "yoga",
                     "is_run": False,
-                    "miles": cmi,
-                    "min": cmin,
-                    "avg_hr": 134.0,
-                    "max_hr": 156.0,
-                    "elev_m": 120.0,
+                    "miles": 0.0,
+                    "min": ymin,
+                    "avg_hr": 94.0,
+                    "max_hr": 112.0,
+                    "elev_m": 0.0,
                     "pace_min_mi": None,
-                    "load": round(cmin * 1.1, 1),
-                    "name": "Easy Spin",
-                    "polyline": encode_polyline(pts, 5),
-                    "start_latlng": [pts[0][0], pts[0][1]],
+                    "load": round(ymin * 0.35, 1),
+                    "name": "Mobility & Yoga",
                 })
 
-        base_steps = 6800.0 + run_miles[i] * 1650.0 + (1200.0 if is_travel else 0.0)
+        base_steps = 6600.0 + run_miles[i] * 1650.0 + (1200.0 if is_travel else 0.0)
         if is_sick:
             base_steps *= 0.45
-        day_steps[i] = float(np.clip(base_steps + rng.normal(0.0, 1500.0), 2200.0, 26000.0))
-        day_stress[i] = float(
-            np.clip(
-                24.0
-                + (5.0 if dow in (0, 1, 2, 3) else -2.0)
-                + (10.0 if is_sick else 0.0)
-                + (4.0 if is_travel else 0.0)
-                + rng.normal(0.0, 5.5),
-                10.0,
-                75.0,
-            )
-        )
+        day_steps[i] = float(np.clip(base_steps + rng.normal(0.0, 1750.0), 2200.0, 26000.0))
 
-    # Second pass: generate overnight physiology on row i (driven by night i bedtime + day i-1 exposure)
+        ds_val = (
+            24.0
+            + (5.0 if dow in (0, 1, 2, 3) else -2.0)
+            + (18.0 if i in sick_lead_days else (10.0 if is_sick else 0.0))
+            + (4.0 if is_travel else 0.0)
+            + rng.normal(0.0, 5.5)
+        )
+        day_stress[i] = float(np.clip(ds_val, 10.0, 75.0))
+
+    # Pre-compute rolling 28d run miles & cycling hours for physiological couplings
+    s_run = pd.Series(run_miles).rolling(28, min_periods=1).sum().to_numpy()
+    s_cyc_h = (pd.Series(cycling_min) / 60.0).rolling(28, min_periods=1).sum().to_numpy()
+    low_step_cut = float(np.percentile(day_steps, 25))
+
     rows: list[dict[str, Any]] = []
     nights_detail: dict[str, dict[str, Any]] = {}
 
+    hrv_hist = np.full(days, 58.0, dtype=float)
+
     for i, d in enumerate(dates):
+        dl_c = float(daylight_arr[i] - 12.1)
+        prev_dow = (d - dt.timedelta(days=1)).weekday()
+        is_wknd_night = prev_dow in (4, 5)
+        late_bed = bed_h18[i] >= 5.5
+
+        prev_any_run = 1.0 if (i >= 1 and run_miles[i - 1] > 0.0) else 0.0
+        two_days_after_run = 1.0 if (i >= 2 and run_miles[i - 2] > 0.0) else 0.0
         prev_long_run = 1.0 if (i >= 1 and run_miles[i - 1] >= 8.0) else 0.0
         two_days_after_long = 1.0 if (i >= 2 and run_miles[i - 2] >= 8.0) else 0.0
-        prev_high_stress = 1.0 if (i >= 1 and day_stress[i - 1] >= 33.0) else 0.0
+        prev_high_stress = 1.0 if (i >= 1 and day_stress[i - 1] >= 32.0) else 0.0
         prev_evening_run = 1.0 if (i >= 1 and run_evening[i - 1] > 0) else 0.0
+        sed_72h = 1.0 if (i >= 3 and day_steps[i - 3] <= low_step_cut) else 0.0
+        prev_ride_48h = 1.0 if ((i >= 1 and cycling_min[i - 1] >= 20.0) or (i >= 2 and cycling_min[i - 2] >= 20.0)) else 0.0
+        prev_yoga = 1.0 if (i >= 1 and yoga_min[i - 1] >= 15.0) else 0.0
+        prev_hrv_dev = (hrv_hist[i - 1] - 58.0) if i >= 1 else 0.0
 
-        # Bedtime cliff effect above 23:30 (bed_h18 = 5.5)
+        # Weekend late-night extra penalty + stressor stacking cliff
+        wknd_late_pen = 1.0 if (is_wknd_night and bed_h18[i] >= 5.0) else 0.0
+        n_stressors = int(late_bed) + int(prev_high_stress) + int(prev_long_run)
+        super_cliff = 1.0 if n_stressors >= 2 else 0.0
+
         cliff = max(0.0, bed_h18[i] - 5.5)
-        slow_fitness_trend = 3.5 * math.sin(2 * math.pi * i / 365.0) + 0.015 * i
+        fitness_tide = 0.09 * s_run[i] + 0.75 * dl_c
 
-        # HRV (ms)
         hrv = (
-            58.0
-            + slow_fitness_trend
-            - 4.2 * cliff
-            - 5.5 * prev_long_run
-            + 2.2 * two_days_after_long
-            - 3.8 * prev_high_stress
-            - 3.0 * prev_evening_run
-            + rng.normal(0.0, 3.6)
-        )
-        # Resting HR (bpm)
-        rhr = (
             51.0
-            - 0.008 * i
-            + 1.6 * cliff
-            + 2.6 * prev_long_run
+            + fitness_tide
+            + 0.22 * prev_hrv_dev
+            - 3.2 * cliff
+            - 4.8 * wknd_late_pen
+            - 7.5 * super_cliff
+            - 2.2 * prev_any_run
+            - 4.2 * prev_long_run
+            + 3.0 * two_days_after_run
+            + 2.0 * two_days_after_long
+            - 3.6 * prev_high_stress
+            - 2.4 * prev_evening_run
+            - 3.0 * sed_72h
+            + 2.5 * prev_ride_48h
+            + 2.6 * prev_yoga
+            + rng.normal(0.0, 3.3)
+        )
+        rhr = (
+            52.5
+            - 0.03 * s_run[i]
+            - 0.32 * s_cyc_h[i]
+            - 0.35 * dl_c
+            + 1.3 * cliff
+            + 2.4 * prev_long_run
             - 0.8 * two_days_after_long
-            + 1.4 * prev_high_stress
-            + rng.normal(0.0, 1.4)
+            + 1.3 * prev_high_stress
+            + 1.1 * sed_72h
+            - 0.8 * prev_yoga
+            + rng.normal(0.0, 1.3)
         )
         resp_avg = 14.3 + 0.25 * cliff + 0.4 * prev_long_run + rng.normal(0.0, 0.4)
-        sleep_stress = 15.0 + 3.2 * cliff + 4.0 * prev_long_run + 3.5 * prev_high_stress + rng.normal(0.0, 2.8)
+        sleep_stress = (
+            15.0
+            + 3.0 * cliff
+            + 3.8 * wknd_late_pen
+            + 5.5 * super_cliff
+            + 3.8 * prev_long_run
+            + 3.6 * prev_high_stress
+            - 2.2 * prev_yoga
+            + rng.normal(0.0, 2.6)
+        )
 
-        # Illness-like injections (plus evening-before lead signal)
-        if i in sick_lead_days:
-            hrv -= 10.5
-            rhr += 4.5
-            resp_avg += 1.4
-            sleep_stress += 7.0
-        elif i in sick_days:
-            hrv -= 17.0
-            rhr += 7.0
-            resp_avg += 2.3
-            sleep_stress += 12.0
+        if i in sick_days:
+            hrv -= 19.5
+            rhr += 7.8
+            resp_avg += 2.5
+            sleep_stress += 13.0
 
         if i in travel_days:
             hrv -= 6.0
@@ -533,12 +633,12 @@ def generate_synthetic_data(
             sleep_stress += 4.0
 
         hrv = float(np.clip(hrv, 22.0, 110.0))
+        hrv_hist[i] = hrv
         rhr = float(np.clip(rhr, 38.0, 82.0))
         resp_avg = float(np.clip(resp_avg, 11.0, 22.0))
         sleep_stress = float(np.clip(sleep_stress, 6.0, 55.0))
         sleep_avg_hr = float(np.clip(rhr + 3.5 + 0.1 * sleep_stress + rng.normal(0.0, 1.1), 40.0, 90.0))
 
-        # Sleep stages
         awake_min = float(np.clip(22.0 + 9.0 * cliff + (16.0 if i in sick_days else 0.0) + rng.normal(0.0, 8.0), 6.0, 95.0))
         asleep_h = float(max(3.5, in_bed_h[i] - awake_min / 60.0))
         asleep_min = asleep_h * 60.0
@@ -552,11 +652,13 @@ def generate_synthetic_data(
             np.clip(
                 76.0
                 + 5.2 * (asleep_h - 7.3)
-                - 6.8 * cliff
+                - 6.2 * cliff
+                - 4.8 * wknd_late_pen
+                - 6.5 * super_cliff
                 - 0.25 * (sleep_stress - 16.0)
-                - 4.5 * prev_long_run
+                - 4.2 * prev_long_run
                 - (14.0 if i in sick_days else 0.0)
-                + rng.normal(0.0, 3.8),
+                + rng.normal(0.0, 3.5),
                 32.0,
                 98.0,
             )
@@ -564,16 +666,15 @@ def generate_synthetic_data(
         bb_change = float(np.clip(32.0 + 0.7 * (score - 70.0) - 0.5 * sleep_stress + rng.normal(0.0, 6.0), 10.0, 85.0))
         day_bb_wake = float(np.clip(40.0 + bb_change * 0.75, 25.0, 100.0))
         day_bb_high = float(min(100.0, day_bb_wake + rng.uniform(0.0, 6.0)))
-        day_bb_low = float(max(5.0, day_bb_wake - 35.0 - 0.5 * run_load[i] * 0.2 - rng.uniform(0.0, 15.0)))
+        day_bb_low = float(max(5.0, day_bb_wake - 28.0 - 0.55 * day_stress[i] - 0.35 * run_load[i] * 0.2 - rng.uniform(0.0, 10.0)))
         readiness = float(np.clip(62.0 + 1.2 * (hrv - 55.0) - 4.0 * prev_long_run + rng.normal(0.0, 6.0), 10.0, 99.0))
 
-        wake_h = ((bed_h18[i] + 18.0 + in_bed_h[i]) % 24.0)
+        wake_h = (bed_h18[i] + 18.0 + in_bed_h[i]) % 24.0
         wake_clock = f"{int(wake_h):02d}:{int(round((wake_h % 1.0) * 60)) % 60:02d}"
         bed_clock = fmt_clock(bed_h18[i]) or "22:30"
-
         pace_day = round(run_min[i] / run_miles[i], 2) if run_miles[i] > 0.25 else None
 
-        row = {
+        rows.append({
             "date": d.isoformat(),
             "sleep_present": 1.0,
             "score": round(score, 1),
@@ -607,7 +708,7 @@ def generate_synthetic_data(
             "day_bb_high": round(day_bb_high, 0),
             "day_bb_low": round(day_bb_low, 0),
             "day_bb_wake": round(day_bb_wake, 0),
-            "n_activities": int(run_n[i] + (1 if cycling_min[i] > 0 else 0)),
+            "n_activities": int(run_n[i] + (1 if cycling_min[i] > 0 else 0) + (1 if yoga_min[i] > 0 else 0)),
             "run_n": int(run_n[i]),
             "run_miles": round(run_miles[i], 2),
             "run_min": round(run_min[i], 1),
@@ -618,10 +719,15 @@ def generate_synthetic_data(
             "run_pace_min_mi": pace_day,
             "run_evening": float(run_evening[i]),
             "cycling_min": round(cycling_min[i], 1),
-            "other_min": round(other_min[i], 1),
-            "load_total": round(run_load[i] + cycling_min[i] * 1.1, 1),
-        }
-        rows.append(row)
+            "yoga_min": round(yoga_min[i], 1),
+            "other_min": round(yoga_min[i], 1),
+            "load_total": round(run_load[i] + cycling_min[i] * 1.1 + yoga_min[i] * 0.35, 1),
+            "wx_daylight_h": round(float(daylight_arr[i]), 2),
+            "wx_tmean_f": round(float(wx_tmean[i]), 1),
+            "wx_dew_mean_f": round(float(wx_dew[i]), 1),
+            "wx_night_temp_f": round(float(wx_night_temp[i]), 1),
+            "wx_day_precip_mm": round(float(wx_day_precip[i]), 1),
+        })
 
         if i >= days - 60:
             core = round(awake_min * 0.62, 1)
@@ -631,11 +737,7 @@ def generate_synthetic_data(
                 "awk_n": 2 if core >= 12 else 1,
                 "awk_core_min": core,
                 "awk_last90_min": last90,
-                "awk_by_hour": {
-                    "02": round(core * 0.45, 1),
-                    "03": round(core * 0.35, 1),
-                    "04": round(core * 0.20, 1),
-                },
+                "awk_by_hour": {"02": round(core * 0.45, 1), "03": round(core * 0.35, 1), "04": round(core * 0.20, 1)},
             }
 
     return SourceResult(
@@ -658,8 +760,8 @@ class SyntheticAdapter(SourceAdapter):
         raw_root: Path,
         since: dt.date | None = None,
         until: dt.date | None = None,
-        days: int = 240,
-        seed: int = 202601,
+        days: int = DEFAULT_DEMO_DAYS,
+        seed: int = DEFAULT_DEMO_SEED,
         **kwargs: Any,
     ) -> dict[str, Any]:
         res = generate_synthetic_data(days=days, end_date=until, seed=seed)

@@ -124,17 +124,66 @@ def merge_sources(
         lambda m: "winter" if m in (12, 1, 2) else "spring" if m in (3, 4, 5) else "summer" if m in (6, 7, 8) else "fall"
     )
 
-    for col in ("run_miles", "run_load", "load_total", "run_n", "run_min", "run_evening", "n_activities", "cycling_min", "other_min"):
+    for col in (
+        "run_miles",
+        "run_load",
+        "load_total",
+        "run_n",
+        "run_min",
+        "run_evening",
+        "n_activities",
+        "cycling_min",
+        "yoga_min",
+        "other_min",
+    ):
         if col not in df.columns:
             df[col] = 0.0
         else:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
 
+    # Merge nights_detail & activities by source priority early so activity durations backfill daily columns
+    merged_details: dict[str, dict[str, Any]] = {}
+    all_acts: list[dict[str, Any]] = []
+    for res in reversed(ordered):
+        merged_details.update(res.nights_detail)
+        all_acts.extend(res.activities)
+    kept_acts = _dedupe_activities(all_acts)
+
+    if kept_acts:
+        cyc_by_date: dict[str, float] = {}
+        yoga_by_date: dict[str, float] = {}
+        for act in kept_acts:
+            d_str = str(act.get("date") or "")[:10]
+            if not d_str:
+                continue
+            mins = float(act.get("min") or 0.0)
+            if mins <= 0.0:
+                continue
+            kind_txt = f"{act.get('type') or ''} {act.get('name') or ''}".lower()
+            if any(tok in kind_txt for tok in ("cycl", "ride", "bik", "spin")):
+                cyc_by_date[d_str] = cyc_by_date.get(d_str, 0.0) + mins
+            elif "yoga" in kind_txt:
+                yoga_by_date[d_str] = yoga_by_date.get(d_str, 0.0) + mins
+        if cyc_by_date or yoga_by_date:
+            d_iso = df["date"].dt.strftime("%Y-%m-%d")
+            if cyc_by_date:
+                mapped_c = d_iso.map(cyc_by_date).fillna(0.0)
+                df["cycling_min"] = np.where(df["cycling_min"] > 0.0, df["cycling_min"], mapped_c)
+            if yoga_by_date:
+                mapped_y = d_iso.map(yoga_by_date).fillna(0.0)
+                df["yoga_min"] = np.where(df["yoga_min"] > 0.0, df["yoga_min"], mapped_y)
+
     df["run_miles_7d"] = df["run_miles"].rolling(7, min_periods=1).sum()
     df["run_miles_28d"] = df["run_miles"].rolling(28, min_periods=1).sum()
+    df["cycling_h_28d"] = (df["cycling_min"] / 60.0).rolling(28, min_periods=1).sum()
     df["load_7d"] = df["load_total"].rolling(7, min_periods=1).sum()
     df["load_28d"] = df["load_total"].rolling(28, min_periods=1).sum()
     df["acwr"] = df["load_7d"] / (df["load_28d"] / 4.0).replace(0, np.nan)
+
+    if "day_bb_high" in df.columns and "day_bb_low" in df.columns:
+        df["day_bb_high"] = pd.to_numeric(df["day_bb_high"], errors="coerce")
+        df["day_bb_low"] = pd.to_numeric(df["day_bb_low"], errors="coerce")
+        df["day_bb_drained"] = df["day_bb_high"] - df["day_bb_low"]
 
     if "day_steps" in df.columns:
         df["day_steps"] = pd.to_numeric(df["day_steps"], errors="coerce")
@@ -177,14 +226,7 @@ def merge_sources(
             df[col] = pd.to_numeric(df[col], errors="coerce")
             df[col + "_dev"] = df[col] - centered_baseline(df[col].to_numpy(dtype=float))
 
-    # Merge nights_detail & activities by source priority
-    merged_details: dict[str, dict[str, Any]] = {}
-    all_acts: list[dict[str, Any]] = []
-    for res in reversed(ordered):
-        merged_details.update(res.nights_detail)
-        all_acts.extend(res.activities)
-
-    return df, merged_details, _dedupe_activities(all_acts)
+    return df, merged_details, kept_acts
 
 
 def save_normalized(

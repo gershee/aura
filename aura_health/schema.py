@@ -58,6 +58,7 @@ CANONICAL_COLUMNS: tuple[str, ...] = (
     "day_bb_high",
     "day_bb_low",
     "day_bb_wake",
+    "day_bb_drained",
     # Activities
     "n_activities",
     "run_n",
@@ -70,6 +71,8 @@ CANONICAL_COLUMNS: tuple[str, ...] = (
     "run_pace_min_mi",
     "run_evening",
     "cycling_min",
+    "cycling_h_28d",
+    "yoga_min",
     "other_min",
     "load_total",
     # Derived
@@ -123,6 +126,7 @@ HUMAN_LABELS: dict[str, str] = {
     "day_bb_high": "Body Battery peak",
     "day_bb_low": "Body Battery low",
     "day_bb_wake": "Body Battery at wake",
+    "day_bb_drained": "Daytime Body Battery drain",
     "n_activities": "Activities count",
     "run_n": "Runs count",
     "run_miles": "Run distance (mi)",
@@ -134,6 +138,8 @@ HUMAN_LABELS: dict[str, str] = {
     "run_pace_min_mi": "Run pace (min/mi)",
     "run_evening": "Evening run",
     "cycling_min": "Cycling (min)",
+    "cycling_h_28d": "28-day cycling hours",
+    "yoga_min": "Yoga (min)",
     "other_min": "Other activity (min)",
     "load_total": "Total training load",
     "dow": "Day of week",
