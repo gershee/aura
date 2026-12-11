@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
+import heapq
 import json
 import math
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -75,14 +77,570 @@ _CITY_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
-_CITY_BEARINGS_DEG: dict[str, tuple[float, float]] = {
-    "chicago": (0.0, -7.0),     # Orthogonal N/S-E/W street grid + slight NNW Lakefront curve
-    "seattle": (0.0, -18.0),    # N/S avenues + Puget Sound / Lake Union shoreline
-    "boston": (22.0, -12.0),    # Back Bay street grid + Charles River corridor
-    "denver": (0.0, 14.0),      # Orthogonal mile grid + Cherry Creek trail
-    "london": (12.0, 8.0),      # Hyde Park Serpentine + park perimeter
-    "vancouver": (-28.0, -35.0),# Downtown grid + Stanley Park Seawall
+_CITY_NETWORK_SPECS: dict[str, dict[str, Any]] = {
+    "chicago": {
+        "seed": 31201,
+        "grid_deg": 0.0,
+        "waterfront_side": "east",
+        "shore_x0": 1850.0,
+        "shore_slope": -0.17,
+        "shore_wave1": (340.0, 2350.0, 0.2),
+        "shore_wave2": (145.0, 1050.0, 1.1),
+        "diagonals": [
+            [(950.0, -4500.0), (220.0, -1300.0), (-420.0, 1250.0), (-1250.0, 4400.0)],   # Clark-style NNW
+            [(350.0, -1650.0), (-1150.0, 100.0), (-2650.0, 1950.0), (-3900.0, 3450.0)],  # Milwaukee-style NW
+            [(-3350.0, -3550.0), (-1750.0, -1750.0), (-100.0, 150.0), (1100.0, 1650.0)], # SW-NE avenue
+        ],
+        "river": [
+            (-1600.0, 4800.0), (-1850.0, 3250.0), (-1550.0, 1950.0), (-1250.0, 750.0),
+            (-1050.0, -350.0), (-420.0, -1250.0), (450.0, -1480.0), (1450.0, -1450.0),
+        ],
+        "parks": [
+            {"center": (650.0, 2250.0), "rx": 460.0, "ry": 860.0, "rot": -10.0, "n": 14},   # North lakefront park
+            {"center": (-2350.0, 450.0), "rx": 540.0, "ry": 440.0, "rot": 6.0, "n": 12},    # West neighborhood park
+            {"center": (1350.0, -2850.0), "rx": 420.0, "ry": 680.0, "rot": -6.0, "n": 12},  # South lakefront park
+        ],
+        "hubs": {
+            "home": (-1100.0, 1300.0),
+            "office": (260.0, -1480.0),
+            "park_north": (620.0, 2850.0),
+            "park_south": (1420.0, -2950.0),
+            "park_west": (-2300.0, 420.0),
+            "river": (-1220.0, 380.0),
+        },
+    },
+    "seattle": {
+        "seed": 20601,
+        "grid_deg": -5.0,
+        "waterfront_side": "west",
+        "shore_x0": -1850.0,
+        "shore_slope": -0.14,
+        "shore_wave1": (380.0, 2200.0, -0.4),
+        "shore_wave2": (160.0, 980.0, 0.7),
+        "diagonals": [
+            [(-1550.0, -3400.0), (-450.0, -900.0), (650.0, 1450.0), (1700.0, 3900.0)],
+            [(1800.0, -3600.0), (400.0, -1350.0), (-900.0, 750.0), (-1650.0, 2400.0)],
+        ],
+        "river": [
+            (-1650.0, 1250.0), (-750.0, 1050.0), (180.0, 1180.0), (1120.0, 960.0),
+            (2150.0, 1150.0), (3100.0, 900.0),
+        ],
+        "parks": [
+            {"center": (350.0, 2850.0), "rx": 640.0, "ry": 480.0, "rot": 14.0, "n": 14},    # Green Lake oval
+            {"center": (1150.0, -1100.0), "rx": 460.0, "ry": 640.0, "rot": -8.0, "n": 12},
+        ],
+        "hubs": {
+            "home": (480.0, 1650.0),
+            "office": (-320.0, -1350.0),
+            "park_north": (320.0, 2950.0),
+            "park_south": (1100.0, -1550.0),
+            "park_west": (-1450.0, 550.0),
+            "river": (220.0, 1080.0),
+        },
+    },
+    "boston": {
+        "seed": 61701,
+        "grid_deg": 19.0,
+        "waterfront_side": "east",
+        "shore_x0": 2050.0,
+        "shore_slope": 0.16,
+        "shore_wave1": (360.0, 2100.0, 0.8),
+        "shore_wave2": (150.0, 950.0, -0.5),
+        "diagonals": [
+            [(-3400.0, -2100.0), (-1400.0, -700.0), (450.0, 620.0), (1750.0, 1700.0)],
+            [(-1200.0, 3600.0), (-250.0, 1200.0), (420.0, -1100.0), (1250.0, -3400.0)],
+        ],
+        "river": [
+            (-4200.0, 650.0), (-3050.0, 920.0), (-1850.0, 520.0), (-650.0, 820.0),
+            (550.0, 980.0), (1650.0, 520.0),
+        ],
+        "parks": [
+            {"center": (-1850.0, -1650.0), "rx": 520.0, "ry": 620.0, "rot": 22.0, "n": 12},
+            {"center": (250.0, -250.0), "rx": 460.0, "ry": 360.0, "rot": 15.0, "n": 10},
+        ],
+        "hubs": {
+            "home": (-950.0, -550.0),
+            "office": (950.0, 150.0),
+            "park_north": (-1200.0, 1150.0),
+            "park_south": (-1800.0, -1700.0),
+            "park_west": (-2850.0, 650.0),
+            "river": (-450.0, 780.0),
+        },
+    },
+    "denver": {
+        "seed": 30301,
+        "grid_deg": 0.0,
+        "waterfront_side": "none",
+        "diagonals": [
+            [(-3200.0, 2800.0), (-900.0, 800.0), (1200.0, -1100.0), (3100.0, -2900.0)],
+            [(-2800.0, -2400.0), (-500.0, -400.0), (1600.0, 1500.0)],
+        ],
+        "river": [
+            (-3600.0, 3100.0), (-2200.0, 1850.0), (-950.0, 900.0), (200.0, -180.0),
+            (1550.0, -1350.0), (2950.0, -2700.0),
+        ],
+        "parks": [
+            {"center": (1250.0, 1450.0), "rx": 620.0, "ry": 480.0, "rot": 0.0, "n": 12},
+            {"center": (-1100.0, -1650.0), "rx": 460.0, "ry": 560.0, "rot": 0.0, "n": 12},
+        ],
+        "hubs": {
+            "home": None,
+            "office": (-150.0, 150.0),
+            "park_north": (1200.0, 1450.0),
+            "park_south": (-1050.0, -1650.0),
+            "river": (-1200.0, 1050.0),
+        },
+    },
+    "london": {
+        "seed": 44201,
+        "grid_deg": 11.0,
+        "waterfront_side": "none",
+        "diagonals": [
+            [(-3200.0, -1400.0), (-600.0, -200.0), (2200.0, 1100.0)],
+            [(-1800.0, 2600.0), (100.0, 300.0), (1900.0, -2100.0)],
+        ],
+        "river": [
+            (-3600.0, -1650.0), (-2100.0, -1150.0), (-650.0, -1480.0), (950.0, -1100.0),
+            (2450.0, -1350.0), (3600.0, -900.0),
+        ],
+        "parks": [
+            {"center": (-250.0, 350.0), "rx": 880.0, "ry": 560.0, "rot": 8.0, "n": 16},
+            {"center": (1450.0, 1550.0), "rx": 520.0, "ry": 440.0, "rot": -12.0, "n": 12},
+        ],
+        "hubs": {
+            "home": None,
+            "office": (650.0, -350.0),
+            "park_north": (-200.0, 420.0),
+            "river": (-650.0, -1400.0),
+        },
+    },
+    "vancouver": {
+        "seed": 60401,
+        "grid_deg": -26.0,
+        "waterfront_side": "west",
+        "shore_x0": -1750.0,
+        "shore_slope": 0.10,
+        "shore_wave1": (390.0, 2100.0, 0.5),
+        "shore_wave2": (170.0, 900.0, -0.8),
+        "diagonals": [
+            [(-1200.0, -2800.0), (150.0, -200.0), (1450.0, 2400.0)],
+            [(-1400.0, 2100.0), (450.0, 200.0), (2100.0, -1800.0)],
+        ],
+        "river": [
+            (-1600.0, 1850.0), (-600.0, 2400.0), (500.0, 2100.0), (1450.0, 1200.0), (1750.0, 50.0),
+        ],
+        "parks": [
+            {"center": (-650.0, 1750.0), "rx": 780.0, "ry": 680.0, "rot": -18.0, "n": 16},
+        ],
+        "hubs": {
+            "home": None,
+            "office": (350.0, -850.0),
+            "park_north": (-600.0, 1700.0),
+            "river": (-1200.0, 1100.0),
+        },
+    },
 }
+
+
+def _shore_x(spec: dict[str, Any], y: float) -> float:
+    w1_a, w1_p, w1_ph = spec["shore_wave1"]
+    w2_a, w2_p, w2_ph = spec["shore_wave2"]
+    return (
+        float(spec["shore_x0"])
+        + float(spec["shore_slope"]) * y
+        + w1_a * math.sin(y / w1_p + w1_ph)
+        + w2_a * math.cos(y / w2_p + w2_ph)
+    )
+
+
+@lru_cache(maxsize=16)
+def _get_city_network(city: str) -> dict[str, Any]:
+    """Build a deterministic local-meter street grid + diagonal avenues + waterfront/river + park graph."""
+    spec = _CITY_NETWORK_SPECS.get(city, _CITY_NETWORK_SPECS["chicago"])
+    prng = np.random.default_rng(int(spec["seed"]))
+    nodes: list[tuple[float, float]] = []
+    adj: list[list[tuple[int, float, str]]] = []
+
+    def add_node(x: float, y: float) -> int:
+        idx = len(nodes)
+        nodes.append((float(x), float(y)))
+        adj.append([])
+        return idx
+
+    def add_edge(u: int, v: int, kind: str) -> None:
+        if u == v:
+            return
+        for nb, _, _ in adj[u]:
+            if nb == v:
+                return
+        d = math.hypot(nodes[u][0] - nodes[v][0], nodes[u][1] - nodes[v][1])
+        if d < 15.0:
+            return
+        adj[u].append((v, d, kind))
+        adj[v].append((u, d, kind))
+
+    def nearest_nodes(x: float, y: float, pool: list[int], k: int = 1, max_d: float = 1e9) -> list[int]:
+        scored = [((nodes[i][0] - x) ** 2 + (nodes[i][1] - y) ** 2, i) for i in pool]
+        scored.sort()
+        return [i for d2, i in scored[:k] if d2 <= max_d * max_d]
+
+    wf_side = spec.get("waterfront_side", "none")
+
+    def on_land(x: float, y: float, margin: float = 180.0) -> bool:
+        if wf_side == "east":
+            return x <= _shore_x(spec, y) - margin
+        if wf_side == "west":
+            return x >= _shore_x(spec, y) + margin
+        return True
+
+    # 1. Fine-grained, slightly irregular, jittered city street grid (~340-480m blocks)
+    xs: list[float] = [-4100.0]
+    while xs[-1] < 2700.0:
+        xs.append(xs[-1] + float(prng.uniform(350.0, 490.0)))
+    ys: list[float] = [-4600.0]
+    while ys[-1] < 4600.0:
+        ys.append(ys[-1] + float(prng.uniform(360.0, 510.0)))
+
+    grid_idx: dict[tuple[int, int], int] = {}
+    grid_nodes: list[int] = []
+    for ix, gx in enumerate(xs):
+        for iy, gy in enumerate(ys):
+            jx = gx + float(prng.normal(0.0, 22.0))
+            jy = gy + float(prng.normal(0.0, 22.0))
+            if not on_land(jx, jy, margin=130.0):
+                continue
+            nid = add_node(jx, jy)
+            grid_idx[(ix, iy)] = nid
+            grid_nodes.append(nid)
+
+    for (ix, iy), u in grid_idx.items():
+        if (ix + 1, iy) in grid_idx and prng.random() < 0.89:
+            add_edge(u, grid_idx[(ix + 1, iy)], "grid")
+        if (ix, iy + 1) in grid_idx and prng.random() < 0.91:
+            add_edge(u, grid_idx[(ix, iy + 1)], "grid")
+
+    # 2. Waterfront spine trail (continuous sinuous lakeside/seawall path)
+    waterfront_chain: list[int] = []
+    if wf_side in ("east", "west"):
+        wy_vals = np.linspace(-5600.0, 5600.0, 33)
+        for wy in wy_vals:
+            wx = _shore_x(spec, float(wy)) + float(prng.normal(0.0, 14.0))
+            nid = add_node(wx, float(wy))
+            if waterfront_chain:
+                add_edge(waterfront_chain[-1], nid, "waterfront")
+            waterfront_chain.append(nid)
+        for j, w_nid in enumerate(waterfront_chain):
+            if j % 2 == 0:
+                wx, wy = nodes[w_nid]
+                # Only connect shore to adjacent inland streets at similar latitude (no long diagonal jumps)
+                for g_nid in nearest_nodes(wx, wy, grid_nodes, k=1, max_d=780.0):
+                    if abs(nodes[g_nid][1] - wy) <= 460.0:
+                        add_edge(w_nid, g_nid, "connector")
+
+    # 3. Meandering inland river / greenway path
+    river_chain: list[int] = []
+    river_ctrl = spec.get("river") or []
+    if len(river_ctrl) >= 2:
+        dense_r = _subdivide_polyline(river_ctrl, n_pts=24, variant=int(spec["seed"]) + 7, jitter_scale=28.0)
+        for rx, ry in dense_r:
+            nid = add_node(rx, ry)
+            if river_chain:
+                add_edge(river_chain[-1], nid, "river")
+            river_chain.append(nid)
+        for j, r_nid in enumerate(river_chain):
+            if j % 2 == 0:
+                rx, ry = nodes[r_nid]
+                for g_nid in nearest_nodes(rx, ry, grid_nodes, k=2, max_d=680.0):
+                    add_edge(r_nid, g_nid, "connector")
+        if waterfront_chain:
+            ex, ey = nodes[river_chain[-1]]
+            for w_nid in nearest_nodes(ex, ey, waterfront_chain, k=1, max_d=850.0):
+                add_edge(river_chain[-1], w_nid, "connector")
+
+    # 4. Diagonal avenues cutting smoothly across the street grid
+    diagonal_chains: list[list[int]] = []
+    for d_i, ctrl in enumerate(spec.get("diagonals") or []):
+        dense_d = _subdivide_polyline(ctrl, n_pts=18, variant=int(spec["seed"]) + 101 + d_i * 19, jitter_scale=16.0)
+        chain: list[int] = []
+        for dx, dy in dense_d:
+            if not on_land(dx, dy, margin=70.0):
+                continue
+            nid = add_node(dx, dy)
+            if chain:
+                add_edge(chain[-1], nid, "diagonal")
+            chain.append(nid)
+            for g_nid in nearest_nodes(dx, dy, grid_nodes, k=2, max_d=520.0):
+                add_edge(nid, g_nid, "diagonal_link")
+        if len(chain) >= 3:
+            diagonal_chains.append(chain)
+
+    # 5. Organic park perimeter paths (irregular polygon paths blended into the grid)
+    park_loops: list[list[int]] = []
+    for p_i, pk in enumerate(spec.get("parks") or []):
+        cx, cy = float(pk["center"][0]), float(pk["center"][1])
+        rx, ry = float(pk["rx"]) * 1.15, float(pk["ry"]) * 1.15
+        rot = math.radians(float(pk.get("rot", 0.0)))
+        cr, sr = math.cos(rot), math.sin(rot)
+        n_pk = int(pk.get("n", 12))
+        loop: list[int] = []
+        for k in range(n_pk):
+            ang = 2.0 * math.pi * k / n_pk
+            rmod = 1.0 + 0.22 * math.sin(2.0 * ang + p_i * 1.3) + 0.14 * math.cos(3.0 * ang - p_i)
+            lx = rx * rmod * math.cos(ang)
+            ly = ry * rmod * math.sin(ang)
+            px = cx + lx * cr - ly * sr
+            py = cy + lx * sr + ly * cr
+            if not on_land(px, py, margin=30.0):
+                if wf_side == "east":
+                    px = min(px, _shore_x(spec, py) - 35.0)
+                elif wf_side == "west":
+                    px = max(px, _shore_x(spec, py) + 35.0)
+            nid = add_node(px, py)
+            if loop:
+                add_edge(loop[-1], nid, "park")
+            loop.append(nid)
+        if len(loop) >= 4:
+            add_edge(loop[-1], loop[0], "park")
+            park_loops.append(loop)
+            pool_connect = grid_nodes + waterfront_chain + river_chain
+            for k in range(0, len(loop), max(2, len(loop) // 4)):
+                px, py = nodes[loop[k]]
+                for target_nid in nearest_nodes(px, py, pool_connect, k=1, max_d=650.0):
+                    add_edge(loop[k], target_nid, "connector")
+
+    # Ensure entire graph is one connected component
+    visited = [False] * len(nodes)
+    comps: list[list[int]] = []
+    for i in range(len(nodes)):
+        if visited[i]:
+            continue
+        stack = [i]
+        visited[i] = True
+        comp: list[int] = []
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nb, _, _ in adj[cur]:
+                if not visited[nb]:
+                    visited[nb] = True
+                    stack.append(nb)
+        comps.append(comp)
+    comps.sort(key=len, reverse=True)
+    main_comp = comps[0]
+    for other in comps[1:]:
+        best_pair = (other[0], main_comp[0], 1e18)
+        for u in other:
+            ux, uy = nodes[u]
+            for v in main_comp:
+                d2 = (ux - nodes[v][0]) ** 2 + (uy - nodes[v][1]) ** 2
+                if d2 < best_pair[2]:
+                    best_pair = (u, v, d2)
+        add_edge(best_pair[0], best_pair[1], "connector")
+        main_comp.extend(other)
+
+    # Resolve named start hubs to graph nodes
+    all_nodes = list(range(len(nodes)))
+    hub_nodes: dict[str, int] = {}
+    for h_name, h_xy in (spec.get("hubs") or {}).items():
+        if h_xy is None:
+            continue
+        pref_pool = grid_nodes if h_name in ("home", "office") and grid_nodes else all_nodes
+        found = nearest_nodes(float(h_xy[0]), float(h_xy[1]), pref_pool, k=1)
+        if found:
+            hub_nodes[h_name] = found[0]
+
+    return {
+        "nodes": nodes,
+        "adj": adj,
+        "grid_nodes": grid_nodes,
+        "waterfront": waterfront_chain,
+        "river": river_chain,
+        "diagonals": diagonal_chains,
+        "parks": park_loops,
+        "hubs": hub_nodes,
+        "grid_deg": float(spec.get("grid_deg", 0.0)),
+    }
+
+
+def _dijkstra_path(
+    adj: list[list[tuple[int, float, str]]],
+    start: int,
+    goal: int,
+    penalized_edges: set[tuple[int, int]] | None = None,
+    penalty: float = 4.2,
+    prefer_kinds: set[str] | None = None,
+) -> list[int]:
+    if start == goal:
+        return [start]
+    n = len(adj)
+    dist = [1e18] * n
+    prev = [-1] * n
+    dist[start] = 0.0
+    pq: list[tuple[float, int]] = [(0.0, start)]
+    pen = penalized_edges or set()
+    pref = prefer_kinds or set()
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist[u]:
+            continue
+        if u == goal:
+            break
+        for v, w, kind in adj[u]:
+            mult = 1.0
+            if (u, v) in pen or (v, u) in pen:
+                mult *= penalty
+            if pref and kind in pref:
+                mult *= 0.80
+            nd = d + w * mult
+            if nd < dist[v]:
+                dist[v] = nd
+                prev[v] = u
+                heapq.heappush(pq, (nd, v))
+    if prev[goal] == -1:
+        return [start]
+    path = [goal]
+    cur = goal
+    while cur != start and cur != -1:
+        cur = prev[cur]
+        if cur != -1:
+            path.append(cur)
+    path.reverse()
+    return path
+
+
+def _path_length_m(nodes: list[tuple[float, float]], path_xy: list[tuple[float, float]]) -> float:
+    return sum(
+        math.hypot(path_xy[i][0] - path_xy[i - 1][0], path_xy[i][1] - path_xy[i - 1][1])
+        for i in range(1, len(path_xy))
+    )
+
+
+def _walk_chain_for_distance(
+    nodes: list[tuple[float, float]],
+    chain: list[int],
+    entry_idx: int,
+    direction: int,
+    dist_budget_m: float,
+) -> tuple[list[tuple[float, float]], int]:
+    """Walk along an ordered polyline chain up to dist_budget_m, interpolating the turnaround point."""
+    pts: list[tuple[float, float]] = [nodes[chain[entry_idx]]]
+    used = 0.0
+    idx = entry_idx
+    last_node = chain[entry_idx]
+    while used < dist_budget_m:
+        nxt = idx + direction
+        if nxt < 0 or nxt >= len(chain):
+            break
+        x0, y0 = nodes[chain[idx]]
+        x1, y1 = nodes[chain[nxt]]
+        seg = math.hypot(x1 - x0, y1 - y0)
+        if seg < 1e-6:
+            idx = nxt
+            last_node = chain[idx]
+            continue
+        if used + seg >= dist_budget_m:
+            frac = max(0.05, min(1.0, (dist_budget_m - used) / seg))
+            pts.append((x0 + frac * (x1 - x0), y0 + frac * (y1 - y0)))
+            last_node = chain[nxt if frac > 0.5 else idx]
+            break
+        pts.append((x1, y1))
+        used += seg
+        idx = nxt
+        last_node = chain[idx]
+    return pts, last_node
+
+
+def _offset_return_track(pts: list[tuple[float, float]], offset_m: float = 14.0) -> list[tuple[float, float]]:
+    """Reverse an outbound track with a subtle lateral GPS/sidewalk offset so return paths look natural."""
+    if len(pts) < 2:
+        return list(reversed(pts))
+    rev = list(reversed(pts))
+    out: list[tuple[float, float]] = [rev[0]]
+    n = len(rev)
+    for i in range(1, n - 1):
+        dx = rev[i + 1][0] - rev[i - 1][0]
+        dy = rev[i + 1][1] - rev[i - 1][1]
+        norm = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / norm, dx / norm
+        taper = math.sin(math.pi * i / (n - 1))
+        out.append((rev[i][0] + nx * offset_m * taper, rev[i][1] + ny * offset_m * taper))
+    out.append(rev[-1])
+    return out
+
+
+def _chamfer_corners(pts: list[tuple[float, float]], chamfer_m: float = 28.0) -> list[tuple[float, float]]:
+    """Soften sharp intersections slightly so routes resemble runners turning city street corners."""
+    if len(pts) < 3:
+        return pts
+    out: list[tuple[float, float]] = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        x0, y0 = pts[i - 1]
+        x1, y1 = pts[i]
+        x2, y2 = pts[i + 1]
+        d1 = math.hypot(x1 - x0, y1 - y0)
+        d2 = math.hypot(x2 - x1, y2 - y1)
+        if d1 < 40.0 or d2 < 40.0:
+            out.append((x1, y1))
+            continue
+        c1 = min(chamfer_m, d1 * 0.22) / d1
+        c2 = min(chamfer_m, d2 * 0.22) / d2
+        p_in = (x1 - (x1 - x0) * c1, y1 - (y1 - y0) * c1)
+        p_out = (x1 + (x2 - x1) * c2, y1 + (y2 - y1) * c2)
+        out.append(p_in)
+        out.append(p_out)
+    out.append(pts[-1])
+    return out
+
+
+def _resample_with_gps_noise(
+    waypoints: list[tuple[float, float]],
+    n_pts: int,
+    prng: np.random.Generator,
+    drift_m: float = 11.0,
+    jitter_m: float = 4.5,
+) -> list[tuple[float, float]]:
+    """Resample a local-meter polyline to n_pts with smooth correlated GPS drift + receiver jitter."""
+    if len(waypoints) < 2:
+        return waypoints
+    pts = _chamfer_corners(waypoints, chamfer_m=26.0)
+    seg_lens = [math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) for i in range(1, len(pts))]
+    total = sum(seg_lens) or 1.0
+    cum = [0.0]
+    for sl in seg_lens:
+        cum.append(cum[-1] + sl / total)
+
+    # Low-frequency correlated GPS drift (unique per run so stacked routes form soft glowing bands)
+    ph1, ph2 = float(prng.uniform(0.0, 2.0 * math.pi)), float(prng.uniform(0.0, 2.0 * math.pi))
+    ph3, ph4 = float(prng.uniform(0.0, 2.0 * math.pi)), float(prng.uniform(0.0, 2.0 * math.pi))
+    amp_x = float(prng.uniform(0.55, 1.25)) * drift_m
+    amp_y = float(prng.uniform(0.55, 1.25)) * drift_m
+
+    out: list[tuple[float, float]] = []
+    j = 0
+    for k in range(n_pts):
+        f = k / max(1, n_pts - 1)
+        while j < len(seg_lens) - 1 and cum[j + 1] < f:
+            j += 1
+        span = max(cum[j + 1] - cum[j], 1e-9)
+        u = max(0.0, min(1.0, (f - cum[j]) / span))
+        x = pts[j][0] + u * (pts[j + 1][0] - pts[j][0])
+        y = pts[j][1] + u * (pts[j + 1][1] - pts[j][1])
+        if 0 < k < n_pts - 1:
+            taper = min(1.0, math.sin(math.pi * f) * 2.2)
+            dx = (
+                amp_x * (0.65 * math.sin(2.0 * math.pi * f + ph1) + 0.35 * math.sin(5.0 * math.pi * f + ph2))
+                + float(prng.normal(0.0, jitter_m))
+            ) * taper
+            dy = (
+                amp_y * (0.65 * math.sin(2.0 * math.pi * f + ph3) + 0.35 * math.sin(5.0 * math.pi * f + ph4))
+                + float(prng.normal(0.0, jitter_m))
+            ) * taper
+            x += dx
+            y += dy
+        out.append((x, y))
+    out[0] = pts[0]
+    out[-1] = pts[-1]
+    return out
 
 
 def _subdivide_polyline(
@@ -131,92 +689,227 @@ def _route_points_for_city(
     from_home: bool,
     n_pts: int = 56,
 ) -> list[tuple[float, float]]:
-    """Generate a plausible street-grid, waterfront out-and-back, or park perimeter route scaled to ~miles."""
+    """Generate a deterministic, organic city run/ride on a shared street + diagonal + waterfront + park network."""
     prof = _CITY_PROFILES[city]
-    heads = prof["trailheads"]
-    anchor = prof["home"] if (from_home and prof["home"] is not None) else heads[variant % len(heads)]
-    lat0, lng0 = float(anchor[0]), float(anchor[1])
+    net = _get_city_network(city)
+    nodes: list[tuple[float, float]] = net["nodes"]
+    adj: list[list[tuple[int, float, str]]] = net["adj"]
+    hubs: dict[str, int] = net["hubs"]
+
+    city_salt = sum((idx + 1) * ord(ch) for idx, ch in enumerate(city)) * 997
+    prng = np.random.default_rng(city_salt + int(variant) * 7919 + 17)
+
+    # Pick start hub: home (triggers privacy zone cleanly), office, parks, or riverfront
+    if from_home and "home" in hubs:
+        if "office" in hubs and prng.random() < 0.24:
+            hub_name = "office"
+        else:
+            hub_name = "home"
+    else:
+        non_home = [k for k in hubs if k != "home"]
+        if non_home:
+            weights = np.array([1.45 if k == "office" else (1.15 if "park" in k else 0.95) for k in non_home], dtype=float)
+            weights /= weights.sum()
+            hub_name = str(non_home[int(prng.choice(len(non_home), p=weights))])
+        else:
+            hub_name = next(iter(hubs))
+    start_node = hubs[hub_name]
+
+    target_m = max(1600.0, float(miles) * MI_METERS)
+    wf: list[int] = net["waterfront"]
+    rv: list[int] = net["river"]
+    diags: list[list[int]] = net["diagonals"]
+    parks: list[list[int]] = net["parks"]
+
+    # Choose route archetype (weighted by distance & available city features)
+    choices: list[tuple[str, float]] = [("grid_loop", 0.34)]
+    if wf:
+        choices.append(("waterfront", 0.33 if miles >= 6.5 else 0.25))
+    if diags:
+        choices.append(("diagonal", 0.18))
+    if parks:
+        choices.append(("park_loop", 0.08))
+    if rv:
+        choices.append(("river", 0.15))
+    names = [c[0] for c in choices]
+    probs = np.array([c[1] for c in choices], dtype=float)
+    probs /= probs.sum()
+    archetype = str(names[int(prng.choice(len(names), p=probs))])
+
+    sx, sy = nodes[start_node]
+    raw_xy: list[tuple[float, float]] = []
+
+    if archetype == "waterfront" and wf:
+        # Run via streets/diagonals to a nearby waterfront access point, follow shoreline, return
+        ranked_wf = sorted(range(len(wf)), key=lambda i: (nodes[wf[i]][0] - sx) ** 2 + (nodes[wf[i]][1] - sy) ** 2)
+        pick_k = min(len(ranked_wf), 4)
+        entry_i = ranked_wf[int(prng.integers(0, pick_k))]
+        to_wf = _dijkstra_path(adj, start_node, wf[entry_i], prefer_kinds={"diagonal", "grid"})
+        to_wf_xy = [nodes[u] for u in to_wf]
+        stem_m = _path_length_m(nodes, to_wf_xy)
+        rem_half = max(900.0, (target_m - 2.0 * stem_m) * 0.5)
+        # Prefer direction with more room on the trail, with random variety
+        dir_pref = 1 if entry_i < len(wf) // 3 else (-1 if entry_i > (2 * len(wf)) // 3 else (1 if prng.random() < 0.5 else -1))
+        if prng.random() < 0.22:
+            dir_pref = -dir_pref
+        shore_xy, turn_node = _walk_chain_for_distance(nodes, wf, entry_i, dir_pref, rem_half)
+        if prng.random() < 0.52:
+            # Pure waterfront out-and-back with parallel lane return
+            out_xy = to_wf_xy + shore_xy[1:]
+            ret_xy = _offset_return_track(out_xy, offset_m=float(prng.uniform(11.0, 19.0)))
+            raw_xy = out_xy + ret_xy[1:]
+        else:
+            # Lollipop return: exit waterfront via inland diagonal/streets back to start
+            used_edges = {(to_wf[k], to_wf[k + 1]) for k in range(len(to_wf) - 1)}
+            for k in range(len(wf) - 1):
+                used_edges.add((wf[k], wf[k + 1]))
+            ret_nodes = _dijkstra_path(adj, turn_node, start_node, penalized_edges=used_edges, penalty=3.8, prefer_kinds={"diagonal", "river"})
+            raw_xy = to_wf_xy + shore_xy[1:] + [nodes[u] for u in ret_nodes[1:]]
+
+    elif archetype == "river" and rv:
+        ranked_rv = sorted(range(len(rv)), key=lambda i: (nodes[rv[i]][0] - sx) ** 2 + (nodes[rv[i]][1] - sy) ** 2)
+        entry_i = ranked_rv[int(prng.integers(0, min(len(ranked_rv), 3)))]
+        to_rv = _dijkstra_path(adj, start_node, rv[entry_i], prefer_kinds={"grid", "diagonal"})
+        to_rv_xy = [nodes[u] for u in to_rv]
+        stem_m = _path_length_m(nodes, to_rv_xy)
+        rem_half = max(800.0, (target_m - 2.0 * stem_m) * 0.5)
+        direction = 1 if entry_i < len(rv) // 2 else -1
+        if prng.random() < 0.25:
+            direction = -direction
+        rv_xy, turn_node = _walk_chain_for_distance(nodes, rv, entry_i, direction, rem_half)
+        if prng.random() < 0.58:
+            out_xy = to_rv_xy + rv_xy[1:]
+            ret_xy = _offset_return_track(out_xy, offset_m=float(prng.uniform(10.0, 17.0)))
+            raw_xy = out_xy + ret_xy[1:]
+        else:
+            used_edges = {(to_rv[k], to_rv[k + 1]) for k in range(len(to_rv) - 1)}
+            for k in range(len(rv) - 1):
+                used_edges.add((rv[k], rv[k + 1]))
+            ret_nodes = _dijkstra_path(adj, turn_node, start_node, penalized_edges=used_edges, penalty=4.0, prefer_kinds={"diagonal", "grid"})
+            raw_xy = to_rv_xy + rv_xy[1:] + [nodes[u] for u in ret_nodes[1:]]
+
+    elif archetype == "diagonal" and diags:
+        chain = diags[int(prng.integers(0, len(diags)))]
+        ranked_d = sorted(range(len(chain)), key=lambda i: (nodes[chain[i]][0] - sx) ** 2 + (nodes[chain[i]][1] - sy) ** 2)
+        entry_i = ranked_d[int(prng.integers(0, min(len(ranked_d), 3)))]
+        to_d = _dijkstra_path(adj, start_node, chain[entry_i])
+        to_d_xy = [nodes[u] for u in to_d]
+        stem_m = _path_length_m(nodes, to_d_xy)
+        rem_half = max(900.0, (target_m - 2.0 * stem_m) * 0.5)
+        direction = 1 if entry_i < len(chain) // 2 else -1
+        if prng.random() < 0.25:
+            direction = -direction
+        diag_xy, turn_node = _walk_chain_for_distance(nodes, chain, entry_i, direction, rem_half)
+        if prng.random() < 0.45:
+            out_xy = to_d_xy + diag_xy[1:]
+            ret_xy = _offset_return_track(out_xy, offset_m=float(prng.uniform(11.0, 18.0)))
+            raw_xy = out_xy + ret_xy[1:]
+        else:
+            used_edges = {(to_d[k], to_d[k + 1]) for k in range(len(to_d) - 1)}
+            for k in range(len(chain) - 1):
+                used_edges.add((chain[k], chain[k + 1]))
+            ret_nodes = _dijkstra_path(adj, turn_node, start_node, penalized_edges=used_edges, penalty=4.5, prefer_kinds={"waterfront", "river", "grid"})
+            raw_xy = to_d_xy + diag_xy[1:] + [nodes[u] for u in ret_nodes[1:]]
+
+    elif archetype == "park_loop" and parks:
+        # Pick nearest or second-nearest park loop, run perimeter (1-2 laps), return
+        ranked_p = sorted(
+            range(len(parks)),
+            key=lambda p_i: min((nodes[u][0] - sx) ** 2 + (nodes[u][1] - sy) ** 2 for u in parks[p_i]),
+        )
+        pk = parks[ranked_p[0 if (len(ranked_p) == 1 or prng.random() < 0.65) else 1]]
+        entry_i = min(range(len(pk)), key=lambda i: (nodes[pk[i]][0] - sx) ** 2 + (nodes[pk[i]][1] - sy) ** 2)
+        to_pk = _dijkstra_path(adj, start_node, pk[entry_i], prefer_kinds={"diagonal", "grid"})
+        cw = 1 if prng.random() < 0.5 else -1
+        n_pk = len(pk)
+        lap_nodes = [pk[(entry_i + cw * k) % n_pk] for k in range(n_pk + 1)]
+        lap_xy = [nodes[u] for u in lap_nodes]
+        lap_len = _path_length_m(nodes, lap_xy)
+        stem_len = _path_length_m(nodes, [nodes[u] for u in to_pk])
+        laps = 2 if (target_m - 2.0 * stem_len > lap_len * 1.55) else 1
+        park_path_xy = list(lap_xy)
+        if laps == 2:
+            park_path_xy.extend(lap_xy[1:])
+        exit_i = (entry_i + cw * int(prng.integers(1, max(2, n_pk // 2)))) % n_pk
+        used_edges = {(to_pk[k], to_pk[k + 1]) for k in range(len(to_pk) - 1)}
+        ret_nodes = _dijkstra_path(adj, pk[exit_i], start_node, penalized_edges=used_edges, penalty=3.5)
+        raw_xy = [nodes[u] for u in to_pk] + park_path_xy[1:] + [nodes[u] for u in ret_nodes[1:]]
+
+    if len(raw_xy) < 4:
+        # Archetype: Organic multi-turn city loop (jittered grid + diagonals + river/waterfront)
+        out_nodes = [start_node]
+        used_edges: set[tuple[int, int]] = set()
+        visited_set = {start_node}
+        dist_out = 0.0
+        target_out = target_m * float(prng.uniform(0.44, 0.54))
+        pref_ang = float(prng.uniform(0.0, 2.0 * math.pi))
+        prev_ang: float | None = None
+        cur = start_node
+
+        for _ in range(28):
+            if dist_out >= target_out:
+                break
+            cands = adj[cur]
+            if not cands:
+                break
+            scored: list[tuple[float, int, float]] = []
+            cx, cy = nodes[cur]
+            for nb, w, kind in cands:
+                if len(out_nodes) >= 2 and nb == out_nodes[-2]:
+                    continue
+                ang = math.atan2(nodes[nb][1] - cy, nodes[nb][0] - cx)
+                score = 1.0
+                if nb in visited_set:
+                    score *= 0.12
+                if prev_ang is not None:
+                    diff = abs(math.atan2(math.sin(ang - prev_ang), math.cos(ang - prev_ang)))
+                    # Favor smooth avenues / gentle turns over sharp zig-zags
+                    score *= 1.55 if diff < 0.45 else (1.15 if diff < 1.15 else 0.72)
+                # Gently expand outward in chosen compass sector during first half, then arc sideways
+                goal_ang = pref_ang + (0.0 if dist_out < target_out * 0.55 else (1.15 if variant % 2 == 0 else -1.15))
+                adiff = abs(math.atan2(math.sin(ang - goal_ang), math.cos(ang - goal_ang)))
+                score *= 0.55 + 1.15 * max(0.0, math.cos(adiff))
+                if kind in ("diagonal", "waterfront", "river", "park"):
+                    score *= 1.35
+                scored.append((max(0.02, score), nb, w))
+            if not scored:
+                break
+            ws = np.array([s[0] for s in scored], dtype=float)
+            ws /= ws.sum()
+            pick = int(prng.choice(len(scored), p=ws))
+            _, nxt, seg_w = scored[pick]
+            prev_ang = math.atan2(nodes[nxt][1] - cy, nodes[nxt][0] - cx)
+            used_edges.add((cur, nxt))
+            out_nodes.append(nxt)
+            visited_set.add(nxt)
+            dist_out += seg_w
+            cur = nxt
+            if dist_out >= target_m * 0.35 and math.hypot(nodes[cur][0] - sx, nodes[cur][1] - sy) + dist_out >= target_m * 0.94:
+                break
+
+        ret_nodes = _dijkstra_path(adj, cur, start_node, penalized_edges=used_edges, penalty=4.8, prefer_kinds={"diagonal", "waterfront", "river"})
+        full_nodes = out_nodes + ret_nodes[1:]
+        raw_xy = [nodes[u] for u in full_nodes]
+
+    # Small per-run start offset for non-home hubs (home stays tightly clustered for privacy-zone detection)
+    start_jit = 14.0 if hub_name == "home" else 24.0
+    ox = float(prng.normal(0.0, start_jit))
+    oy = float(prng.normal(0.0, start_jit))
+    shifted_xy = [(x + ox, y + oy) for x, y in raw_xy]
+
+    # Resample with smooth GPS drift + subtle receiver noise
+    noisy_xy = _resample_with_gps_noise(shifted_xy, n_pts=max(42, n_pts), prng=prng, drift_m=7.5, jitter_m=3.2)
+
+    # Rotate by city grid orientation and project to WGS84 lat/lng around city center
+    rot = math.radians(float(net["grid_deg"]))
+    cr, sr = math.cos(rot), math.sin(rot)
+    lat0, lng0 = float(prof["center"][0]), float(prof["center"][1])
     cos_lat = math.cos(math.radians(lat0))
 
-    grid_deg, river_deg = _CITY_BEARINGS_DEG.get(city, (0.0, 0.0))
-    target_m = max(1200.0, miles * MI_METERS)
-    quad_sx = -1.0 if ((variant // 2) % 2) else 1.0
-    quad_sy = -1.0 if ((variant // 4) % 2) else 1.0
-    kind = variant % 3
-
-    if kind == 0:
-        # Street-grid stepped city block / L-loop (orthogonal turns in grid frame)
-        angle = math.radians(grid_deg + (90.0 if (variant % 6) >= 3 else 0.0))
-        asp = 0.65 + 0.15 * (variant % 4)
-        if variant % 5 == 0:
-            # Stepped L-block neighborhood loop
-            wp = [
-                (0.0, 0.0),
-                (1.0 * quad_sx, 0.0),
-                (1.0 * quad_sx, 0.55 * asp * quad_sy),
-                (0.55 * quad_sx, 0.55 * asp * quad_sy),
-                (0.55 * quad_sx, 1.0 * asp * quad_sy),
-                (0.0, 1.0 * asp * quad_sy),
-                (0.0, 0.0),
-            ]
-        else:
-            # Classic rectangular city-block loop with 1-block jog
-            wp = [
-                (0.0, 0.0),
-                (1.0 * quad_sx, 0.0),
-                (1.0 * quad_sx, asp * quad_sy),
-                (0.0, asp * quad_sy),
-                (0.0, 0.0),
-            ]
-        raw_xy = _subdivide_polyline(wp, n_pts=n_pts, variant=variant, jitter_scale=0.004)
-    elif kind == 1:
-        # Waterfront / park path out-and-back with gentle bends and parallel return track
-        angle = math.radians(river_deg + (180.0 if quad_sy < 0 else 0.0))
-        half = max(12, n_pts // 2)
-        bend1 = 0.075 * quad_sx
-        bend2 = -0.045 * quad_sx
-        out_pts: list[tuple[float, float]] = []
-        ret_pts: list[tuple[float, float]] = []
-        prng = np.random.default_rng(7919 + variant * 17)
-        for k in range(half):
-            s = k / max(1, half - 1)
-            curve = bend1 * math.sin(math.pi * s) + bend2 * math.sin(2.3 * math.pi * s)
-            wob = float(prng.normal(0.0, 0.003)) if 0 < k < half - 1 else 0.0
-            out_pts.append((curve + wob, s))
-        for k in range(half):
-            s = 1.0 - (k / max(1, half - 1))
-            curve = bend1 * math.sin(math.pi * s) + bend2 * math.sin(2.3 * math.pi * s)
-            # Slight 10-15m return path offset so the two tracks don't sit on identical pixels
-            lat_off = 0.014 * math.sin(math.pi * s)
-            ret_pts.append((curve + lat_off, s))
-        raw_xy = out_pts + ret_pts[1:]
-    else:
-        # Irregular park perimeter loop (rounded polygon following city trails)
-        angle = math.radians(river_deg + (25.0 if quad_sx < 0 else -15.0))
-        wp = [
-            (0.0, 0.0),
-            (0.28 * quad_sx, 0.14 * quad_sy),
-            (0.52 * quad_sx, 0.58 * quad_sy),
-            (0.32 * quad_sx, 1.02 * quad_sy),
-            (-0.18 * quad_sx, 0.96 * quad_sy),
-            (-0.34 * quad_sx, 0.46 * quad_sy),
-            (-0.14 * quad_sx, 0.10 * quad_sy),
-            (0.0, 0.0),
-        ]
-        raw_xy = _subdivide_polyline(wp, n_pts=n_pts, variant=variant, jitter_scale=0.007)
-
-    rot_xy: list[tuple[float, float]] = []
-    ca, sa = math.cos(angle), math.sin(angle)
-    for ux, uy in raw_xy:
-        rot_xy.append((ux * ca - uy * sa, ux * sa + uy * ca))
-
-    raw_len = sum(math.hypot(rot_xy[i][0] - rot_xy[i - 1][0], rot_xy[i][1] - rot_xy[i - 1][1]) for i in range(1, len(rot_xy)))
-    scale = target_m / max(raw_len, 1e-6)
-
     pts: list[tuple[float, float]] = []
-    for rx, ry in rot_xy:
-        dx = rx * scale
-        dy = ry * scale
+    for ux, uy in noisy_xy:
+        dx = ux * cr - uy * sr
+        dy = ux * sr + uy * cr
         la = lat0 + dy / 110540.0
         ln = lng0 + dx / (111320.0 * cos_lat)
         pts.append((round(la, 5), round(ln, 5)))
