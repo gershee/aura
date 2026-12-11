@@ -298,6 +298,53 @@ body.u-standalone {
   max-width: 960px; margin: 0 auto; padding: 14px 16px 24px;
   font-size: 12px; color: var(--u-text3); border-top: 1px solid var(--u-line);
 }
+@media (min-width: 1200px) {
+  .u-topbar-inner, .u-wrap, .u-priv-foot { max-width: 1280px; }
+  .u-standalone .u-desktop-pair { max-width: 1280px; margin: 16px auto 0; padding: 0 28px; }
+  .u-desktop-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+    gap: 18px;
+    align-items: stretch;
+  }
+  .u-desktop-pair > .u-sec,
+  .u-desktop-pair > .u-priv-foot {
+    grid-column: 1 / -1;
+  }
+  .u-desktop-pair > .u-sec#open {
+    grid-column: 1;
+    grid-row: 1;
+    min-height: 620px;
+    height: auto;
+    border-radius: 18px;
+    border: 1px solid var(--u-line);
+  }
+  .u-desktop-pair > .u-sec#map {
+    grid-column: 2;
+    grid-row: 1;
+    border-top: none;
+    padding: 18px 20px;
+    background: var(--u-elev);
+    border: 1px solid var(--u-line);
+    border-radius: 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .u-desktop-pair > .u-sec#map .u-wrap {
+    max-width: none;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .u-desktop-pair > .u-sec#map .u-head { margin-bottom: 10px; }
+  .u-desktop-pair > .u-sec#map .u-head h2 { font-size: 26px; }
+  .u-desktop-pair > .u-sec#map .u-dek { font-size: 13px; margin-top: 4px; }
+  .u-desktop-pair > .u-sec#map .map-tabs { margin-bottom: 10px; }
+  .u-desktop-pair > .u-sec#map .stage-box { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .u-desktop-pair > .u-sec#map .canvas-wrap { flex: 1 1 auto; min-height: 360px; display: flex; }
+  .u-desktop-pair > .u-sec#map #map-canvas { height: 100%; min-height: 360px; }
+  .u-desktop-pair > .u-sec#numbers { padding: 10px 0 26px; border-top: none; }
+}
 """
 
 UNIVERSE_MARKUP = """
@@ -517,6 +564,10 @@ UNIVERSE_JS = r"""
   }
 
   const ERAS = U.eras || [];
+  if (U.flags && U.flags.has_gps && U.flags.has_map) {
+    const rootEl = $('universe-root');
+    if (rootEl) rootEl.classList.add('u-desktop-pair');
+  }
   const ERA_MAP = new Map(ERAS.map(e => [e.k, e]));
   const eraColor = k => (ERA_MAP.get(k) && ERA_MAP.get(k).color) || '#fc4c02';
   const ROUTE_MAP = new Map((U.routes || []).map(r => [r.id, r.p]));
