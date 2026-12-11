@@ -16,7 +16,7 @@ import pandas as pd
 from .config import PrivacyConfig, ensure_private_dir, out_dir
 from .findings import Finding, SkippedModule
 from .insights import compute_cards_from_frames, render_deep_insights_section, render_extra_deep_cards_drawer
-from .modules.recovery import vital_status, vital_usual_ranges
+from .modules.recovery import metric_display_decimals, vital_status, vital_usual_ranges
 from .normalize import coverage_summary
 from .universe import build_universe_payload, render_universe_sections_html
 from .universe_ui import UNIVERSE_CSS
@@ -157,6 +157,7 @@ def _svg_sparkline(
     p90: float | None,
     label: str,
     hi_good: bool = True,
+    nd: int | None = None,
 ) -> str:
     pts = [(i, _num(v)) for i, v in enumerate(vals)]
     valid = [(i, v) for i, v in pts if v is not None]
@@ -174,7 +175,7 @@ def _svg_sparkline(
     Y = lambda v: pad_t + ph * (1.0 - (v - lo) / (hi - lo))
 
     last_i, last_v = valid[-1]
-    dot_cls = {"better": "svg-good", "off": "svg-bad"}.get(vital_status(last_v, p10, p90, hi_good), "svg-accent")
+    dot_cls = {"better": "svg-good", "off": "svg-bad"}.get(vital_status(last_v, p10, p90, hi_good, nd=nd), "svg-accent")
     parts = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{esc(label)} 30-day trend">']
     if p10 is not None and p90 is not None:
         y_top, y_bot = Y(p90), Y(p10)
@@ -265,25 +266,34 @@ def _vital_range_row(m: dict[str, Any]) -> str:
     usual = _num(m.get("usual"))
     p10 = _num(m.get("p10"))
     p90 = _num(m.get("p90"))
-    status = str(m.get("status") or "normal").lower()
+    nd = int(m["nd"]) if m.get("nd") is not None else metric_display_decimals(str(m.get("key") or ""), unit)
+    if val is not None and p10 is not None and p90 is not None and m.get("better") is not None:
+        status = vital_status(val, p10, p90, bool(m["better"]), nd=nd)
+    else:
+        status = str(m.get("status") or "normal").lower()
     scls = status if status in ("better", "normal", "off") else "normal"
     slabel = {"better": "Strong", "normal": "Normal", "off": "Off"}.get(scls, "Normal")
-    nd = 1 if (unit in ("h", "/min") or m.get("key") in ("in_bed_h", "asleep_h", "resp_avg")) else 0
     u_sp = (" " + unit) if (unit and not unit.startswith("/")) else unit
     val_s = _fmt(val, nd, u_sp)
     usu_s = _fmt(usual, nd, u_sp)
 
     bar_html = ""
     if val is not None and p10 is not None and p90 is not None and p90 > p10:
-        span = p90 - p10
-        lo = min(p10 - span * 0.45, val - span * 0.12)
-        hi = max(p90 + span * 0.45, val + span * 0.12)
+        b_val = float(f"{val:.{nd}f}")
+        b_p10 = float(f"{p10:.{nd}f}")
+        b_p90 = float(f"{p90:.{nd}f}")
+        b_usu = float(f"{usual:.{nd}f}") if usual is not None else None
+        if b_p90 <= b_p10:
+            b_val, b_p10, b_p90, b_usu = val, p10, p90, usual
+        span = b_p90 - b_p10
+        lo = min(b_p10 - span * 0.45, b_val - span * 0.12)
+        hi = max(b_p90 + span * 0.45, b_val + span * 0.12)
         denom = max(hi - lo, 1e-6)
         pct = lambda x: max(2.0, min(98.0, 100.0 * (x - lo) / denom))
-        b_left = pct(p10)
-        b_width = max(4.0, pct(p90) - b_left)
-        v_pos = pct(val)
-        u_pos = pct(usual) if usual is not None else None
+        b_left = pct(b_p10)
+        b_width = max(4.0, pct(b_p90) - b_left)
+        v_pos = pct(b_val)
+        u_pos = pct(b_usu) if b_usu is not None else None
         tick = f'<span class="vbar-usual" style="left:{u_pos:.1f}%"></span>' if u_pos is not None else ""
         bar_html = (
             '<div class="vbar-track">'
@@ -363,13 +373,12 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
             if m.get("key") in shown_keys:
                 continue
             status = m.get("status", "normal")
+            nd = int(m["nd"]) if m.get("nd") is not None else metric_display_decimals(str(m.get("key") or ""), str(m.get("unit") or ""))
             u = f" {m['unit']}" if m.get("unit") else ""
-            val_num = m["value"]
-            val_s = f"{int(round(val_num))}" if isinstance(val_num, (int, float)) and val_num == int(val_num) and m.get("key") not in ("in_bed_h", "asleep_h") else f"{val_num}"
+            val_s = _fmt(m["value"], nd)
             usu_num = _num(m.get("usual"))
             if usu_num is not None:
-                usu_val_s = f"{int(round(usu_num))}" if m.get("key") not in ("in_bed_h", "asleep_h", "resp_avg") else f"{usu_num:.1f}"
-                usu = f"usual {usu_val_s}{u}"
+                usu = f"usual {_fmt(usu_num, nd)}{u}"
             else:
                 usu = "building baseline"
             extra_tiles.append(
@@ -440,7 +449,7 @@ def _render_sparklines(df: pd.DataFrame, ctx: dict[str, Any] | None = None) -> s
         if len(valid) < 5:
             continue
         med, p10, p90 = baselines.get(col, (None, None, None))
-        svg = _svg_sparkline(vals, p10, med, p90, lab, hi_good=hi_good)
+        svg = _svg_sparkline(vals, p10, med, p90, lab, hi_good=hi_good, nd=nd)
         if not svg:
             continue
         u_sp = (" " + unit) if unit else ""

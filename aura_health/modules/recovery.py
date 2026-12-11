@@ -30,12 +30,21 @@ TODAY_METRICS: list[tuple[str, str, str, bool, int]] = [
     ("rhr", "Resting HR", "bpm", False, 0),
     ("sleep_stress", "Sleep stress", "", False, 0),
     ("score", "Sleep score", "pts", True, 0),
-    ("in_bed_h", "Time in bed", "h", True, 2),
-    ("asleep_h", "Time asleep", "h", True, 2),
+    ("in_bed_h", "Time in bed", "h", True, 1),
+    ("asleep_h", "Time asleep", "h", True, 1),
     ("resp_avg", "Respiration", "/min", False, 1),
     ("sleep_avg_hr", "Sleep avg HR", "bpm", False, 0),
     ("bb_change", "Body Battery +", "pts", True, 0),
 ]
+
+_METRIC_ND: dict[str, int] = {key: nd for key, _, _, _, nd in TODAY_METRICS}
+
+
+def metric_display_decimals(key: str, unit: str = "") -> int:
+    """Canonical decimal precision used for both Today display and status bounds."""
+    if key in _METRIC_ND:
+        return _METRIC_ND[key]
+    return 1 if unit.strip() in ("h", "/min") else 0
 
 
 def _clean_float(val: Any, nd: int = 2) -> float | None:
@@ -98,19 +107,31 @@ def vital_status(
     p10: float | None,
     p90: float | None,
     good_hi: bool,
+    nd: int | None = None,
 ) -> str:
-    """Classify a single vital against its personal normal band (p10..p90)."""
+    """Classify a single vital against its personal normal band (p10..p90).
+
+    When ``nd`` is provided, compare using values rounded to the same display
+    precision (``f"{x:.{nd}f}"``) so the status pill always agrees with the
+    displayed range bounds.
+    """
     if val is None or p10 is None or p90 is None:
         return "normal"
+    if nd is not None:
+        v_cmp = float(f"{val:.{nd}f}")
+        lo_cmp = float(f"{p10:.{nd}f}")
+        hi_cmp = float(f"{p90:.{nd}f}")
+    else:
+        v_cmp, lo_cmp, hi_cmp = float(val), float(p10), float(p90)
     if good_hi:
-        if val < p10:
+        if v_cmp < lo_cmp:
             return "off"
-        if val > p90:
+        if v_cmp > hi_cmp:
             return "better"
     else:
-        if val > p90:
+        if v_cmp > hi_cmp:
             return "off"
-        if val < p10:
+        if v_cmp < lo_cmp:
             return "better"
     return "normal"
 
@@ -262,11 +283,12 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
             continue
         val = _clean_float(work.loc[today_idx, key], nd)
         med, p10, p90 = _metric_baseline_stats(work, today_idx, key, clean_arr)
-        status = vital_status(val, p10, p90, good_hi)
+        status = vital_status(val, p10, p90, good_hi, nd=nd)
         item = {
             "key": key,
             "label": label,
             "unit": unit,
+            "nd": nd,
             "value": val,
             "usual": med,
             "p10": p10,
