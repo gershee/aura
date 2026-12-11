@@ -37,8 +37,8 @@ def inspect_report(html_path: Path) -> dict[str, object]:
         "has_external_url": has_http,
         "has_today": 'id="today"' in raw,
         "has_insights": 'id="insights"' in raw,
-        "has_universe": 'id="uni-globe"' in raw or "Every Mile" in raw,
-        "deep_cards": len(re.findall(r'class="deep-card\b', raw)),
+        "has_universe": 'id="universe-root"' in raw or 'id="globe-canvas"' in raw,
+        "deep_cards": len(re.findall(r'class="[^"]*\binsight-card\b', raw)),
         "bad_tokens": bad_tokens,
         "bad_literals": bad_literals,
     }

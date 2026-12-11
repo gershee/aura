@@ -339,7 +339,7 @@ def _card_2_stressor_budget(df: pd.DataFrame, clean: pd.Series) -> dict[str, Any
         return None
 
     label_map = {
-        (0, 0, 0): "None",
+        (0, 0, 0): "No stressors",
         (0, 0, 1): f"Big run ({big_run_mi_thr:g}+ mi)",
         (1, 0, 0): f"Late bed ({late_bed_lbl}+)",
         (0, 1, 0): "High day stress",
