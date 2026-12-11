@@ -75,6 +75,55 @@ _CITY_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
+_CITY_BEARINGS_DEG: dict[str, tuple[float, float]] = {
+    "chicago": (0.0, -7.0),     # Orthogonal N/S-E/W street grid + slight NNW Lakefront curve
+    "seattle": (0.0, -18.0),    # N/S avenues + Puget Sound / Lake Union shoreline
+    "boston": (22.0, -12.0),    # Back Bay street grid + Charles River corridor
+    "denver": (0.0, 14.0),      # Orthogonal mile grid + Cherry Creek trail
+    "london": (12.0, 8.0),      # Hyde Park Serpentine + park perimeter
+    "vancouver": (-28.0, -35.0),# Downtown grid + Stanley Park Seawall
+}
+
+
+def _subdivide_polyline(
+    waypoints: list[tuple[float, float]],
+    n_pts: int,
+    variant: int,
+    jitter_scale: float = 0.008,
+) -> list[tuple[float, float]]:
+    """Interpolate piecewise waypoints into n_pts with subtle GPS receiver wander."""
+    if len(waypoints) < 2 or n_pts <= len(waypoints):
+        return waypoints
+    seg_lens = [
+        math.hypot(waypoints[i][0] - waypoints[i - 1][0], waypoints[i][1] - waypoints[i - 1][1])
+        for i in range(1, len(waypoints))
+    ]
+    total = sum(seg_lens) or 1.0
+    cum = [0.0]
+    for sl in seg_lens:
+        cum.append(cum[-1] + sl / total)
+
+    prng = np.random.default_rng(104729 + variant * 31)
+    out: list[tuple[float, float]] = []
+    for k in range(n_pts):
+        f = k / max(1, n_pts - 1)
+        idx = min(len(seg_lens) - 1, max(0, next((j for j in range(len(seg_lens)) if cum[j + 1] >= f), len(seg_lens) - 1)))
+        span = max(cum[idx + 1] - cum[idx], 1e-9)
+        u = (f - cum[idx]) / span
+        x0, y0 = waypoints[idx]
+        x1, y1 = waypoints[idx + 1]
+        bx = x0 + u * (x1 - x0)
+        by = y0 + u * (y1 - y0)
+        if 0 < k < n_pts - 1:
+            taper = math.sin(math.pi * f)
+            bx += float(prng.normal(0.0, jitter_scale)) * taper
+            by += float(prng.normal(0.0, jitter_scale)) * taper
+        out.append((bx, by))
+    out[0] = waypoints[0]
+    out[-1] = waypoints[-1]
+    return out
+
+
 def _route_points_for_city(
     city: str,
     miles: float,
@@ -82,37 +131,90 @@ def _route_points_for_city(
     from_home: bool,
     n_pts: int = 56,
 ) -> list[tuple[float, float]]:
-    """Generate a smooth procedural park/waterfront/grid loop scaled to ~miles."""
+    """Generate a plausible street-grid, waterfront out-and-back, or park perimeter route scaled to ~miles."""
     prof = _CITY_PROFILES[city]
     heads = prof["trailheads"]
     anchor = prof["home"] if (from_home and prof["home"] is not None) else heads[variant % len(heads)]
     lat0, lng0 = float(anchor[0]), float(anchor[1])
     cos_lat = math.cos(math.radians(lat0))
 
+    grid_deg, river_deg = _CITY_BEARINGS_DEG.get(city, (0.0, 0.0))
     target_m = max(1200.0, miles * MI_METERS)
-    rot = ((variant * 47) % 360) * math.pi / 180.0
-    aspect = 0.55 + 0.35 * ((variant % 4) / 3.0)
-    wobble = 0.14 if (variant % 3 == 0) else 0.08
-    harm = 2 + (variant % 3)
+    quad_sx = -1.0 if ((variant // 2) % 2) else 1.0
+    quad_sy = -1.0 if ((variant // 4) % 2) else 1.0
+    kind = variant % 3
 
-    raw_xy: list[tuple[float, float]] = []
-    for k in range(n_pts):
-        t = 2.0 * math.pi * (k / (n_pts - 1))
-        r_mod = 1.0 + wobble * math.sin(harm * t + 0.5) + 0.06 * math.cos((harm + 1) * t)
-        ux = (1.0 - math.cos(t)) * r_mod
-        uy = aspect * math.sin(t) * r_mod
-        if variant % 4 == 2:
-            ux = math.copysign(abs(ux) ** 0.85, ux)
-            uy = math.copysign(abs(uy) ** 0.85, uy)
-        rx = ux * math.cos(rot) - uy * math.sin(rot)
-        ry = ux * math.sin(rot) + uy * math.cos(rot)
-        raw_xy.append((rx, ry))
+    if kind == 0:
+        # Street-grid stepped city block / L-loop (orthogonal turns in grid frame)
+        angle = math.radians(grid_deg + (90.0 if (variant % 6) >= 3 else 0.0))
+        asp = 0.65 + 0.15 * (variant % 4)
+        if variant % 5 == 0:
+            # Stepped L-block neighborhood loop
+            wp = [
+                (0.0, 0.0),
+                (1.0 * quad_sx, 0.0),
+                (1.0 * quad_sx, 0.55 * asp * quad_sy),
+                (0.55 * quad_sx, 0.55 * asp * quad_sy),
+                (0.55 * quad_sx, 1.0 * asp * quad_sy),
+                (0.0, 1.0 * asp * quad_sy),
+                (0.0, 0.0),
+            ]
+        else:
+            # Classic rectangular city-block loop with 1-block jog
+            wp = [
+                (0.0, 0.0),
+                (1.0 * quad_sx, 0.0),
+                (1.0 * quad_sx, asp * quad_sy),
+                (0.0, asp * quad_sy),
+                (0.0, 0.0),
+            ]
+        raw_xy = _subdivide_polyline(wp, n_pts=n_pts, variant=variant, jitter_scale=0.004)
+    elif kind == 1:
+        # Waterfront / park path out-and-back with gentle bends and parallel return track
+        angle = math.radians(river_deg + (180.0 if quad_sy < 0 else 0.0))
+        half = max(12, n_pts // 2)
+        bend1 = 0.075 * quad_sx
+        bend2 = -0.045 * quad_sx
+        out_pts: list[tuple[float, float]] = []
+        ret_pts: list[tuple[float, float]] = []
+        prng = np.random.default_rng(7919 + variant * 17)
+        for k in range(half):
+            s = k / max(1, half - 1)
+            curve = bend1 * math.sin(math.pi * s) + bend2 * math.sin(2.3 * math.pi * s)
+            wob = float(prng.normal(0.0, 0.003)) if 0 < k < half - 1 else 0.0
+            out_pts.append((curve + wob, s))
+        for k in range(half):
+            s = 1.0 - (k / max(1, half - 1))
+            curve = bend1 * math.sin(math.pi * s) + bend2 * math.sin(2.3 * math.pi * s)
+            # Slight 10-15m return path offset so the two tracks don't sit on identical pixels
+            lat_off = 0.014 * math.sin(math.pi * s)
+            ret_pts.append((curve + lat_off, s))
+        raw_xy = out_pts + ret_pts[1:]
+    else:
+        # Irregular park perimeter loop (rounded polygon following city trails)
+        angle = math.radians(river_deg + (25.0 if quad_sx < 0 else -15.0))
+        wp = [
+            (0.0, 0.0),
+            (0.28 * quad_sx, 0.14 * quad_sy),
+            (0.52 * quad_sx, 0.58 * quad_sy),
+            (0.32 * quad_sx, 1.02 * quad_sy),
+            (-0.18 * quad_sx, 0.96 * quad_sy),
+            (-0.34 * quad_sx, 0.46 * quad_sy),
+            (-0.14 * quad_sx, 0.10 * quad_sy),
+            (0.0, 0.0),
+        ]
+        raw_xy = _subdivide_polyline(wp, n_pts=n_pts, variant=variant, jitter_scale=0.007)
 
-    raw_len = sum(math.hypot(raw_xy[i][0] - raw_xy[i - 1][0], raw_xy[i][1] - raw_xy[i - 1][1]) for i in range(1, len(raw_xy)))
+    rot_xy: list[tuple[float, float]] = []
+    ca, sa = math.cos(angle), math.sin(angle)
+    for ux, uy in raw_xy:
+        rot_xy.append((ux * ca - uy * sa, ux * sa + uy * ca))
+
+    raw_len = sum(math.hypot(rot_xy[i][0] - rot_xy[i - 1][0], rot_xy[i][1] - rot_xy[i - 1][1]) for i in range(1, len(rot_xy)))
     scale = target_m / max(raw_len, 1e-6)
 
     pts: list[tuple[float, float]] = []
-    for rx, ry in raw_xy:
+    for rx, ry in rot_xy:
         dx = rx * scale
         dy = ry * scale
         la = lat0 + dy / 110540.0
@@ -125,11 +227,45 @@ def _make_marathon_payload(
     date_iso: str,
     rng: np.random.Generator,
 ) -> tuple[dict[str, Any], float, float, float, float]:
-    """Create a 26.22-mile synthetic marathon activity with per-second HR and track_stream."""
+    """Create a 26.22-mile Charles River / Back Bay marathon course with per-second HR and track_stream."""
     miles = 26.22
     dur_min = 224.8
     dur_sec = int(round(dur_min * 60))
-    pts_full = _route_points_for_city("boston", miles=miles, variant=7, from_home=False, n_pts=520)
+
+    # Realistic multi-bridge Boston / Charles River out-and-back + Common perimeter course
+    # Waypoints in relative (east_km, north_km) around Boston center, scaled cleanly to 26.22 mi
+    lat0, lng0 = _CITY_PROFILES["boston"]["center"]
+    cos_lat = math.cos(math.radians(lat0))
+    course_km = [
+        (0.0, 0.0),      # Start at Common / Back Bay
+        (0.9, 0.4),      # Boylston -> Beacon St
+        (1.3, 1.1),      # Cross Longfellow into Cambridge side
+        (-0.8, 0.9),     # Memorial Dr west past Kendall
+        (-2.9, 0.2),     # Memorial Dr west past MIT / Harvard Bridge
+        (-4.7, 0.8),     # Magazine Beach -> Riverbend Park
+        (-6.8, 1.6),     # Mt Auburn St -> Watertown greenway turn
+        (-9.1, 1.1),     # Watertown Square river bend
+        (-11.2, 0.6),    # Turnaround along nonantum bank
+        (-9.2, 0.9),     # Soldiers Field Rd return bank
+        (-6.9, 1.3),     # Allston / Harvard Stadium
+        (-4.6, 0.4),     # Western Ave -> BU Bridge
+        (-2.7, -0.3),    # Commonwealth Ave east
+        (-1.4, -0.2),    # Kenmore -> Comm Ave mall
+        (-0.5, -0.1),    # Exeter -> Copley finish stretch
+        (0.0, 0.0),
+    ]
+    # Add realistic secondary double-loop around Chestnut Hill Reservoir (miles 13..18)
+    # Wait: the waypoints above naturally form ~26.2 miles once scaled; check total length and preserve geometry
+    raw_xy = _subdivide_polyline(course_km, n_pts=520, variant=2026, jitter_scale=0.015)
+    raw_len = sum(math.hypot(raw_xy[i][0] - raw_xy[i - 1][0], raw_xy[i][1] - raw_xy[i - 1][1]) for i in range(1, len(raw_xy)))
+    scale_m = (miles * MI_METERS) / max(raw_len, 1e-6)
+    pts_full = [
+        (
+            round(lat0 + (ry * scale_m) / 110540.0, 5),
+            round(lng0 + (rx * scale_m) / (111320.0 * cos_lat), 5),
+        )
+        for rx, ry in raw_xy
+    ]
 
     cum_m = [0.0]
     for i in range(1, len(pts_full)):

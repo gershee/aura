@@ -11,7 +11,8 @@ from typing import Sequence
 
 from . import __version__
 from .ask import ask_aura
-from .config import PrivacyConfig, aura_home, config_path, demo_dir, load_config, raw_dir
+from .config import AuraConfig, PrivacyConfig, aura_home, config_path, demo_dir, load_config, raw_dir
+from .context import load_calendar_days, load_weather
 from .credentials import CredentialStore
 from .modules import run_all_modules
 from .normalize import load_normalized, merge_sources, save_normalized
@@ -100,10 +101,64 @@ def _load_or_normalize(base_dir: Path | None = None):
         return df, details, acts
 
 
+def _ensure_demo_data(days: int = DEFAULT_DEMO_DAYS, force_refresh: bool = False):
+    base = demo_dir()
+    if not force_refresh:
+        try:
+            df, details, acts = load_normalized(base)
+            if len(df) == days and acts:
+                return base, df, details, acts
+        except FileNotFoundError:
+            pass
+    adapter = get_adapter("demo")
+    adapter.pull(raw_dir(base), days=days)
+    res = adapter.normalize(raw_dir(base))
+    df, details, acts = merge_sources([res])
+    save_normalized(df, details, acts, base_dir=base)
+    return base, df, details, acts
+
+
+def _load_optional_context(cfg: AuraConfig, df, is_demo: bool = False) -> dict:
+    """Load offline-cached weather & local .ics calendar context when configured (no-op in demo)."""
+    if is_demo or df is None or df.empty:
+        return {}
+    d_start = df["date"].min().date()
+    d_end = df["date"].max().date()
+    out: dict = {}
+    ctx_cfg = cfg.context
+    if ctx_cfg.lat is not None:
+        out["lat"] = ctx_cfg.lat
+    try:
+        wx_d, wx_h = load_weather(
+            d_start,
+            d_end,
+            lat=ctx_cfg.lat,
+            lon=ctx_cfg.lon,
+            tz_name=ctx_cfg.tz_name or "UTC",
+            refresh=False,
+        )
+        if not wx_d.empty:
+            out["wx_daily"] = wx_d
+        if not wx_h.empty:
+            out["wx_hourly"] = wx_h
+    except Exception:
+        pass
+    if ctx_cfg.calendar_ics:
+        try:
+            cal_paths = [Path(p).expanduser() for p in ctx_cfg.calendar_ics if p]
+            cal_df = load_calendar_days(d_start, d_end, ics_paths=cal_paths, tz_name=ctx_cfg.tz_name or "UTC")
+            if not cal_df.empty:
+                out["cal_days"] = cal_df
+        except Exception:
+            pass
+    return out
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     cfg = load_config()
     df, details, acts = _load_or_normalize()
-    findings, ctx, skipped = run_all_modules(df, details, acts)
+    opt_ctx = _load_optional_context(cfg, df, is_demo=False)
+    findings, ctx, skipped = run_all_modules(df, details, acts, **opt_ctx)
     bundle = write_report_bundle(
         df,
         findings,
@@ -124,14 +179,7 @@ def _cmd_universe(args: argparse.Namespace) -> int:
     cfg = load_config()
     base = demo_dir() if args.demo else None
     if args.demo:
-        try:
-            df, _details, acts = load_normalized(base)
-        except FileNotFoundError:
-            adapter = get_adapter("demo")
-            adapter.pull(raw_dir(base), days=DEFAULT_DEMO_DAYS)
-            res = adapter.normalize(raw_dir(base))
-            df, details, acts = merge_sources([res])
-            save_normalized(df, details, acts, base_dir=base)
+        base, df, _details, acts = _ensure_demo_data(days=DEFAULT_DEMO_DAYS, force_refresh=False)
     else:
         df, _details, acts = _load_or_normalize()
 
@@ -153,12 +201,7 @@ def _cmd_universe(args: argparse.Namespace) -> int:
 
 def _cmd_demo(args: argparse.Namespace) -> int:
     cfg = load_config()
-    base = demo_dir()
-    adapter = get_adapter("demo")
-    adapter.pull(raw_dir(base), days=args.days)
-    res = adapter.normalize(raw_dir(base))
-    df, details, acts = merge_sources([res])
-    save_normalized(df, details, acts, base_dir=base)
+    base, df, details, acts = _ensure_demo_data(days=args.days, force_refresh=True)
     findings, ctx, skipped = run_all_modules(df, details, acts)
 
     if args.out:
@@ -211,18 +254,17 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 def _cmd_ask(args: argparse.Namespace) -> int:
     cfg = load_config()
     creds = CredentialStore()
-    base = demo_dir() if args.demo else None
-    try:
-        df, details, acts = load_normalized(base)
-    except FileNotFoundError:
-        if args.demo:
-            _cmd_demo(argparse.Namespace(days=DEFAULT_DEMO_DAYS, out=None, no_open=True))
-            df, details, acts = load_normalized(base)
-        else:
+    if args.demo:
+        _base, df, details, acts = _ensure_demo_data(days=DEFAULT_DEMO_DAYS, force_refresh=False)
+    else:
+        try:
+            df, details, acts = load_normalized(None)
+        except FileNotFoundError:
             print("No normalized data found. Run 'aura pull' or 'aura demo' first.", file=sys.stderr)
             return 1
 
-    findings, _, _ = run_all_modules(df, details, acts)
+    opt_ctx = _load_optional_context(cfg, df, is_demo=args.demo)
+    findings, _, _ = run_all_modules(df, details, acts, **opt_ctx)
     f_json = findings_to_json(findings)
     res = ask_aura(
         cfg=cfg,
@@ -246,9 +288,12 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     cfg = load_config()
     creds = CredentialStore()
-    base = demo_dir() if args.demo else None
-    df, details, acts = _load_or_normalize(base)
-    findings, ctx, skipped = run_all_modules(df, details, acts)
+    if args.demo:
+        _base, df, details, acts = _ensure_demo_data(days=DEFAULT_DEMO_DAYS, force_refresh=False)
+    else:
+        df, details, acts = _load_or_normalize(None)
+    opt_ctx = _load_optional_context(cfg, df, is_demo=args.demo)
+    findings, ctx, skipped = run_all_modules(df, details, acts, **opt_ctx)
     sources_used = ["demo"] if args.demo else cfg.sources.enabled
     srv = create_server(
         cfg=cfg,
