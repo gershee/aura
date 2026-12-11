@@ -7,7 +7,6 @@ import pandas as pd
 
 from .. import ledes
 from ..findings import Finding, SkippedModule
-from ..insights import compute_cards_from_frames
 from . import (
     anomaly,
     calendar_load,
@@ -113,6 +112,8 @@ def run_all_modules(
             ctx[name] = {"error": str(exc)}
 
     try:
+        from ..insights import compute_cards_from_frames
+
         ctx["deep_insights"] = compute_cards_from_frames(
             work,
             activities=activities,

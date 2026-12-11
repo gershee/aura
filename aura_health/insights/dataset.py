@@ -7,7 +7,6 @@ import numpy as np
 import pandas as pd
 
 from ..context import approx_daylight_hours
-from ..modules.runfit import analyse_run
 
 
 def _infer_lat(activities: list[dict[str, Any]] | None, lat: float | None = None) -> float | None:
@@ -186,6 +185,8 @@ def build_analysis_tables(
     runs_raw = [a for a in (activities or []) if a.get("is_run")]
     if not runs_raw:
         return work, pd.DataFrame()
+
+    from ..modules.runfit import analyse_run
 
     R = pd.DataFrame([analyse_run(r) for r in runs_raw])
     R["date"] = pd.to_datetime(R["date"], errors="coerce")
