@@ -1,152 +1,98 @@
 # Aura
 
-**Your watch collects the data. Aura tells you what it means.**
+**Local-first personal health insight engine and "Ask Aura" Q&A.**
 
-Aura is a personal health-intelligence engine for Garmin data that runs on your own computer. It reads your history (sleep, overnight HRV, resting heart rate, breathing rate, stress, Body Battery, runs) and compares every night with *your own* normal. Then it writes one self-contained, phone-friendly HTML report: what's off today, what actually moves your sleep and recovery, and how to train around it.
+Aura turns exports or syncs from your watch and fitness apps into a phone-friendly HTML health report—showing recovery debt, bedtime thresholds, weekly rhythm, post-run recovery curves, and early-warning strain signals—plus interactive **Universe** maps (3D globe, every-mile city maps, calendar heatmap, HR race replay) and a grounded natural-language Q&A assistant.
 
-**Landing page and live sample report:** https://aura.gershee.com · [demo report](https://aura.gershee.com/demo/) (synthetic data)
+## What you get
 
-<p>
-  <img src="docs/media/report-phone.png" alt="Aura mobile report: warm editorial Today hero card with signal status, today's call, and four vital range bars" width="300">
-  &nbsp;
-  <img src="docs/media/report-desktop.png" alt="Aura desktop report: Today card, 4 vital range bars, 14-day trends, and 12-week sleep rhythm" width="520">
-</p>
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/hero-globe.png" width="190" alt="Hero 3D globe"><br><sub><b>Hero globe</b></sub></td>
+    <td align="center"><img src="docs/screenshots/every-mile-map.png" width="190" alt="Every-mile city map"><br><sub><b>Every-mile map</b></sub></td>
+    <td align="center"><img src="docs/screenshots/race-replay.png" width="190" alt="Race HR replay"><br><sub><b>Race HR replay</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/calendar.png" width="190" alt="Weekly calendar heatmap"><br><sub><b>Weekly heatmap</b></sub></td>
+    <td align="center"><img src="docs/screenshots/insights.png" width="190" alt="Statistical health insights"><br><sub><b>Personal insights</b></sub></td>
+    <td align="center"><img src="docs/screenshots/ask-aura.png" width="190" alt="Ask Aura Q&A"><br><sub><b>Ask Aura Q&amp;A</b></sub></td>
+  </tr>
+</table>
 
-Try it in about two minutes, with no Garmin account and no network, on a synthetic runner (two years of data, one fake flu, one fake trip to Lisbon):
+<p align="center"><img src="docs/screenshots/desktop-overview.png" width="680" alt="Desktop overview"></p>
 
-```bash
-git clone https://github.com/gershee/aura.git && cd aura
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
-aura run --demo --open
+## One-line install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aura-health/aura/main/install.sh | sh
 ```
 
-> **Not medical advice.** Aura is not a medical device. It describes patterns in consumer wearable data, which is noisy. If you feel unwell, talk to a doctor.
->
-> **Unofficial.** Aura is an independent project. It is not affiliated with, endorsed by, or supported by Garmin. See [Garmin data access](#garmin-data-access) below.
+Or try it from a local clone:
 
-## Install it with your AI agent
-
-Paste this into Claude Code, Codex, Hermes Agent or any coding agent that can use your terminal:
-
-> Install and set up Aura for me by following https://github.com/gershee/aura/blob/main/docs/AGENT-INSTALL.md. Keep everything on this machine, show me the demo report first, and ask me before logging in to Garmin or scheduling anything.
-
-The [full prompt](docs/AGENT-INSTALL.md) walks the agent through the demo, your time zone and city, the Garmin login (you type your own password), the first full pull, and an optional daily sick check.
-
-## What it finds
-
-- **Sick check.** Five overnight signals (resting HR, HRV, breathing rate, sleeping HR, sleep stress) against your rolling personal normal. The verdict is `CLEAR`, `WATCH` or `LIKELY FIGHTING SOMETHING`, with the reasons. Late nights, long runs and travel count against a sick call. It confirms the first bad night; it does not predict the future.
-- **Recovery debt and a "today" card.** How far last night sits from your normal, how fast you usually clear it, and what to do tonight.
-- **What actually costs you sleep.** Late bedtimes, hard and long runs, late calendar evenings and busy days, each tested against the following night (lags 0-3) on clean home nights only.
-- **Thresholds.** Piecewise ("hinge") fits find where things bend, for example the bedtime after which your sleep score starts dropping fast.
-- **Illness-like windows.** A composite anomaly pass finds runs of nights that look like you were fighting something, even if you never labelled them.
-- **Travel.** Trips are detected from your watch's timezone, kept out of your baseline, and summarized with a rebound curve.
-- **Running.** Efficiency factor, pace at a fixed heart rate, aerobic decoupling, VO2max trend, and a filter that drops runs with unreliable optical HR.
-- **Weather (optional).** Free historical weather for your area (Open-Meteo, no key) shows how heat and dew point change your pace and your nights.
-- **Training plan.** Volume, consistency and the long-run day, plus a 12-week game plan grounded in your own numbers that ramps at most ~10% a week, schedules cutbacks and adapts to the sick check. Optional race goal (`--goal "half 1:45 on 2027-04-12"`) and `.ics` export. Coaching, not medical advice.
-- **Personal deep insight cards.** A warm, phone-first report (`Today`, `Week`, `Insights`, `Details`) anchored by up to eight statistically gated, chart-backed personal patterns—from stressor stacking and a held-out 9 PM pre-bed forecaster to 48-hour run rebound, seasonal daylight/volume tides, schedule recovery load, heat/rest run economy, and pre-sick stress warnings. Each card computes thresholds from your own distributions and drops cleanly when your history doesn't support it.
-- **Honest statistics.** Every claim carries the raw difference, % of baseline, Hedges g, n, a 7-day block-bootstrap 95% CI and a Benjamini-Hochberg q-value. Weak signals are labelled leads, and empty searches are reported as "looked, found nothing".
-
-How the pieces fit: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
-
-## Quick start with your own data
-
-```bash
-pip install -e ".[garmin]"     # adds the community garminconnect client
-cp .env.example .env           # set AURA_TZ, and AURA_LAT/AURA_LON if you want weather
-aura login                     # your Garmin email + password (+ MFA code); only a session token is saved
-aura run --open                # first run pulls ~2 years (AURA_ACCOUNT_START), then analyzes
+```sh
+sh install.sh
 ```
 
-The first full pull takes a while (each day is several requests, and long histories take an hour or more); after that `aura run` only refreshes the last few days. Everything lands in `~/.aura/` (override with `AURA_HOME`); reports are in `~/.aura/out/Aura-v3-<date>.html`.
+Python 3.10+ is required. `install.sh` creates an isolated virtual environment at `~/.aura/venv`, installs `aura`, and launches the plain-English `aura setup` wizard.
 
-| Command | What it does |
-|---|---|
-| `aura run [--demo] [--no-pull] [--open]` | Pull (unless `--no-pull`), normalize, analyze, write the HTML report and a FINDINGS markdown file. Also `--goal`, `--plan-weeks`, `--train-lookback`, `--plan-ics`, `--no-calendar`, `--no-training`. |
-| `aura sick-check [--date YYYY-MM-DD] [--no-pull] [--demo]` | Morning verdict for last night, or replay any past morning. |
-| `aura pull [--since DATE] [--refresh-days N]` | Only refresh the local raw cache. |
-| `aura report [--demo] [--open]` | Re-render the last report without re-running the analysis. |
-| `aura login` | Interactive Garmin login; saves the session token to `AURA_GARMIN_TOKENS` (default `~/.garminconnect`). |
-| `aura demo-data [--end DATE] [--force]` | Just generate the synthetic dataset. |
+## Quick start
 
-### Configuration
-
-All settings are environment variables (or a `.env` file in the directory you run `aura` from). See [.env.example](.env.example).
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `AURA_HOME` | `~/.aura` | Raw cache, tables, reports. Created with 0700 permissions. |
-| `AURA_TZ` | `UTC` | Your home IANA timezone. Nights recorded in another offset count as travel. **Set this.** |
-| `AURA_LAT`, `AURA_LON` | unset | Rough home coordinates for weather. Unset = no weather module. |
-| `AURA_EVENTS` | `$AURA_HOME/events.json` | Your own life events (illness, travel, alcohol, races). Schema: [examples/events.example.json](examples/events.example.json). |
-| `AURA_CALENDAR_ICS` | unset | One or more `.ics` exports of your calendar for the calendar-load analysis ([example](examples/calendar.example.ics)). |
-| `AURA_CALENDAR_RULES` | unset | JSON `{class: regex}` to override how events are classified (social, work, build, travel, exercise). |
-| `AURA_SICK_LABELS` | `$AURA_HOME/sick_labels.json` | Dates you were actually sick, to sharpen the sick check. |
-| `AURA_ACCOUNT_START` | 2 years ago | How far back the first pull goes. |
-| `AURA_GARMIN_TOKENS` | `~/.garminconnect` | Where `aura login` stores the session token. |
-
-**Events make the report smarter.** Tag trips, illnesses and big nights out in `events.json`, keyed by the *wake* date (the morning the night ends). Tagged nights are kept out of your clean baseline, so they don't blur what "normal" means, and the sick check names them as the likely cause instead of crying wolf.
-
-**Calendar.** Export your calendar as `.ics` (Google Calendar: Settings → Import & export → Export; Apple Calendar: File → Export) and point `AURA_CALENDAR_ICS` at it. Only event titles, times and locations are read, locally.
-
-## Privacy
-
-- Aura runs on your machine. There is no server, no account and no telemetry.
-- It talks to Garmin only through your own login, from your own computer. Your password is never stored; the session token stays in a local folder (`chmod 700`).
-- The only other network call is optional: the Open-Meteo archive, which receives the rough latitude/longitude you configure.
-- Raw payloads and tables are written with owner-only permissions. Delete `~/.aura` and the token folder to remove everything.
-- The demo dataset is synthetic. No real person's data is in this repository.
-
-## Garmin data access
-
-Live sync uses the community [`garminconnect`](https://github.com/cyberjunky/python-garminconnect) Python library (via `garth`). That is an **unofficial** route: it talks to the same endpoints the Garmin Connect website uses, it can change or break without notice, and using it may not be sanctioned by Garmin's terms. Please read Garmin's terms yourself and decide.
-
-- Use it only with **your own** account and **your own** data, from your own computer.
-- Aura is read-only and gentle by design: it caches every day and afterwards re-fetches only recent days.
-- Aura is not affiliated with or endorsed by Garmin. Garmin and Garmin Connect are trademarks of Garmin Ltd. or its subsidiaries; no Garmin logos or assets are used.
-
-Garmin now also offers an official **Garmin Connect Personal API** (a personal API key from your Garmin Connect settings) for individuals who want their own data. Supporting it as a first-class data source is the top roadmap item. Importing the **"Export your data"** archive from your Garmin account is on the roadmap too; see [docs/DATA-SOURCES.md](docs/DATA-SOURCES.md).
-
-## Development
-
-```bash
-pip install -e ".[dev]"
-pytest -q            # ~1 minute; runs the whole pipeline on synthetic data
+```sh
+aura demo                  # Generate a sample report + Universe visuals from synthetic data
+aura setup                 # Configure your AI model (optional) and data sources
+aura pull                  # Fetch / import your latest health data
+aura report                # Build and open your phone-first HTML report (with Universe)
+aura universe              # Build just the standalone Universe page (globe, maps, race replay)
+aura ask "Why was my HRV low last week?"
+aura serve                 # Localhost web UI (http://127.0.0.1:8765) with report + Ask Aura
 ```
 
+## Supported data sources
+
+| Source | What you get | Limits / notes |
+| --- | --- | --- |
+| **Garmin Connect** | Sleep stages & score, overnight HRV, resting HR, stress, Body Battery, steps, activities (summary + start coordinates) | Uses unofficial community library (`pip install 'aura-health[garmin]'`); supports MFA. No automatic GPX/FIT track download (pair with Strava or Apple Health for full route polylines). |
+| **Apple Health** | Sleep analysis, HRV (SDNN), resting HR, respiration, SpO2, steps, workouts + GPS routes (`workout-routes/*.gpx`) | Manual iPhone `export.zip` / `export.xml` import (streaming XML parser) |
+| **Android Health Connect / Google Fit** | Sleep, HRV, resting HR, steps, activities (whatever your exporter includes) | No cloud API exists for Health Connect; daily summaries only (no GPS tracks); imports CSV or Google Takeout Fit ZIP |
+| **Strava API** | Activities + GPS polylines/streams + heart-rate streams | **Activities only** — sleep and HRV insights are skipped unless paired with another source |
+| **Demo (`aura demo`)** | Full synthetic dataset (sleep, HRV, RHR, multi-city GPS runs, marathon HR replay, travel, strain episodes) | Generated locally for testing and previews |
+
+See [docs/sources.md](docs/sources.md) for detailed setup instructions and the Health Connect CSV schema.
+
+## Privacy zones (GPS routes)
+
+Because Aura runs locally and produces self-contained HTML files you may want to keep private or share safely, **GPS privacy zones are ON by default**:
+
+- **Route end trimming (`trim_m = 300`)**: trims the first and last 300 meters of every GPS route and replay track.
+- **Home cluster masking (`privacy_radius_m = 500`)**: automatically detects frequent start clusters and hides start dots and route segments within 500 meters of them.
+
+Configure or disable privacy zones in `~/.config/aura/config.toml`:
+
+```toml
+[privacy]
+enabled = true
+trim_m = 300
+privacy_radius_m = 500
 ```
-aura/
-  cli.py              command line (aura run / pull / report / sick-check / login / demo-data)
-  config.py           environment + .env configuration
-  pull.py             resilient Garmin pull into a gzip cache (raw/<endpoint>/<date>.json.gz)
-  normalize.py        raw -> one row per WAKE date + per-night detail
-  events.py           your events, timezone travel detection, calendar context
-  ics.py              small stdlib .ics reader
-  context.py          weather (Open-Meteo archive) and calendar-day features
-  stats.py            block bootstrap CIs, BH-FDR, effect sizes, hinge fits, changepoints
-  sick.py             rolling personal z-scores and the sick-check rule
-  modules/            insight modules (each returns findings with effect, n, CI, q, confidence)
-  insights/           generic gated deep-insight engine (dataset, OLS/Ridge/AUC models, SVGs)
-  deep_insights.py    public facade to cache, compute, and render deep-insight cards
-  ledes.py            plain-English hero & finding summary copy
-  report_training.py  HTML rendering helpers for the 12-week training plan
-  report_v3.py        self-contained warm editorial HTML + FINDINGS markdown
-  demo.py             synthetic two-year dataset generator
-scripts/
-  verify_ux.py        headless Chrome layout, overflow, font-size & copy-cleanliness verifier
-tests/                unit tests + end-to-end pipeline & deep-insight tests on demo data
-```
 
-## Roadmap
+Or pass `--no-privacy` to `aura universe`.
 
-- Official Garmin Connect Personal API as a data source
-- Import from Garmin's "Export your data" archive (no login needed)
-- Other wearables (Oura, Apple Health export) through the same normalized table
-- A small local web UI for tagging events and sick days
+## Statistical honesty
 
-## Credits
+Aura avoids turning random noise into advice:
+- Outcomes are measured against your own **centered 5-week baseline** (excluding surrounding days) so slow seasonal trends do not masquerade as next-night effects.
+- Comparisons use **circular-block bootstrap** confidence intervals (preserving multi-day autocorrelation) and **Benjamini-Hochberg FDR** correction.
+- Thresholds (such as a bedtime cliff) are only claimed when a piecewise-linear hinge fit beats a straight line by BIC.
+- If your data source lacks sleep or HRV metrics, those modules skip themselves with a clear note rather than guessing.
 
-Built by [Gersh Labs](https://gershlabs.dev). More projects: [gershee.com/projects](https://gershee.com/projects/).
-Uses [pandas](https://pandas.pydata.org), [NumPy](https://numpy.org), [SciPy](https://scipy.org), [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) and [garth](https://github.com/matin/garth), and weather from [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
+## Privacy & medical disclaimer
 
-MIT License. See [LICENSE](LICENSE).
+- **Everything runs locally.** Raw payloads, normalized tables, and HTML reports live on your machine under `~/.aura/` (mode `0600`).
+- **Credentials stay private.** API keys and tokens are stored in your OS keychain via `keyring` when available, or in `~/.config/aura/credentials.json` with `0600` permissions.
+- **No silent uploads.** Nothing leaves your device unless you run `aura ask` or use the Ask box in `aura serve`, which sends a compact, anonymized statistical summary (never raw files or credentials) to the LLM provider you configured (Anthropic, Google Gemini, or OpenAI-compatible including local Ollama/LM Studio). Set LLM to `none` for 100% offline reports.
+- **Not a medical device.** Aura is an informational personal analytics tool and does not diagnose, treat, or prevent any medical condition.
+
+## License & credits
+
+MIT License — originally created by **Gersh Labs**. See [LICENSE](LICENSE).
+Bundled simplified world coastline and country boundary TopoJSON files come from [Natural Earth](https://www.naturalearthdata.com/) (Public Domain) via [world-atlas](https://github.com/topojson/world-atlas) (ISC License). See [NOTICE](NOTICE).

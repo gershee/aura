@@ -1,32 +1,43 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "aura-health"
 version = "0.1.0"
-description = "Local personal health-intelligence engine for Garmin data"
-requires-python = ">=3.11"
-license = { text = "MIT" }
-authors = [{ name = "Gersh Labs" }]
+description = "Local-first personal health insight engine and Ask Aura Q&A"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Aura Contributors"}]
 dependencies = [
-    "pandas>=2.2",
-    "numpy>=1.26",
-    "scipy>=1.11",
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "scipy>=1.10",
 ]
 
 [project.optional-dependencies]
 garmin = [
-    "garminconnect>=0.2.38,<0.3",
-    "garth>=0.5.21,<0.7",
+    "garminconnect>=0.2.38",
+    "garth>=0.5.21",
+]
+keyring = [
+    "keyring>=24.0",
+]
+all = [
+    "garminconnect>=0.2.38",
+    "garth>=0.5.21",
+    "keyring>=24.0",
 ]
 dev = [
-    "pytest>=8",
+    "pytest>=7.0",
 ]
 
 [project.scripts]
-aura = "aura.cli:main"
+aura = "aura_health.cli:main"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["aura*"]
+include = ["aura_health*"]
+
+[tool.setuptools.package-data]
+aura_health = ["assets/*.json", "assets/*.json.gz"]

@@ -1,0 +1,8 @@
+Aura Health Open-Source Edition — Third-Party Map Data Notice
+
+This distribution bundles simplified world coastline and country boundary
+TopoJSON files in `aura_health/assets/` (`land-110m.json`, `countries-110m.json`,
+and `land-10m.json.gz`):
+
+- Geographic data: Natural Earth (https://www.naturalearthdata.com/) — Public Domain.
+- TopoJSON packaging: world-atlas (https://github.com/topojson/world-atlas) — ISC License.
