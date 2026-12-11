@@ -19,6 +19,7 @@ import pandas as pd
 
 from . import config, deep_insights
 from .findings import Finding
+from .modules.recovery import vital_status, vital_usual_ranges
 from . import report_training as _rt
 
 EN_DASH = "\u2013"
@@ -243,6 +244,29 @@ def _band_verdict(today: dict) -> str:
     return base
 
 
+def _usual_ranges_for_vitals(
+    df: pd.DataFrame | None,
+    cols: list[str] | tuple[str, ...],
+    rec_ctx: dict | None = None,
+) -> dict[str, tuple[float | None, float | None, float | None]]:
+    """Return (usual, p10, p90) per vital using the same baseline as Today's hero and signal verdicts."""
+    out: dict[str, tuple[float | None, float | None, float | None]] = {}
+    today = (rec_ctx or {}).get("today") if isinstance(rec_ctx, dict) else None
+    if isinstance(today, dict) and today.get("metrics"):
+        for m in today["metrics"]:
+            k = m.get("key")
+            if k in cols:
+                usual = _num(m.get("usual"))
+                p10 = _num(m.get("p10"))
+                p90 = _num(m.get("p90"))
+                if usual is not None or p10 is not None or p90 is not None:
+                    out[k] = (usual, p10, p90)
+    missing = [c for c in cols if c not in out]
+    if missing:
+        out.update(vital_usual_ranges(df, missing))
+    return out
+
+
 # ------------------------------------------------------------------ fallback Today
 def _fallback_today(df: pd.DataFrame) -> dict:
     """Build a today readout dict directly from df when ctx['recovery'] is absent."""
@@ -261,13 +285,10 @@ def _fallback_today(df: pd.DataFrame) -> dict:
             "tags": "",
             "_fallback": True,
         }
-    rec_rows = df[df["sleep_present"] == 1] if "sleep_present" in df else df
-    last = rec_rows.iloc[-1] if len(rec_rows) else df.iloc[-1]
+    work = df.sort_values("date").reset_index(drop=True) if "date" in df.columns else df.reset_index(drop=True)
+    rec_rows = work[work["sleep_present"] == 1] if "sleep_present" in work else work
+    last = rec_rows.iloc[-1] if len(rec_rows) else work.iloc[-1]
     last_date = pd.Timestamp(last["date"])
-    clean_mask = df["clean_home"].astype(bool) if "clean_home" in df else pd.Series(True, index=df.index)
-    base_df = df[clean_mask & (df["date"] < last_date - pd.Timedelta(days=2)) & (df["date"] >= last_date - pd.Timedelta(days=90))]
-    if len(base_df) < 15:
-        base_df = df[clean_mask & (df["date"] < last_date)]
 
     specs = [
         ("hrv", "Overnight HRV", "ms", True, 0),
@@ -277,21 +298,14 @@ def _fallback_today(df: pd.DataFrame) -> dict:
         ("in_bed_h", "Time in bed", "h", True, 1),
         ("bb_change", "BB recharge", "pts", True, 0),
     ]
+    baselines = vital_usual_ranges(work, [col for col, *_ in specs])
     metrics = []
     for col, label, unit, hi_good, _nd in specs:
-        if col not in df:
+        if col not in work:
             continue
         val = _num(last.get(col))
-        s = base_df[col].dropna() if col in base_df else pd.Series(dtype=float)
-        usual = _num(s.median()) if len(s) >= 5 else None
-        p10 = _num(s.quantile(0.10)) if len(s) >= 5 else None
-        p90 = _num(s.quantile(0.90)) if len(s) >= 5 else None
-        status = "normal"
-        if val is not None and p10 is not None and p90 is not None:
-            if hi_good:
-                status = "better" if val >= p90 else "off" if val <= p10 else "normal"
-            else:
-                status = "better" if val <= p10 else "off" if val >= p90 else "normal"
+        usual, p10, p90 = baselines.get(col, (None, None, None))
+        status = vital_status(val, p10, p90, hi_good)
         metrics.append({
             "key": col,
             "label": label,
@@ -427,12 +441,7 @@ def svg_sparkline(
         return pad_t + ph * (1.0 - (v - lo) / (hi - lo))
 
     last_i, last_v = valid[-1]
-    dot_cls = "svg-accent"
-    if p10 is not None and p90 is not None:
-        if hi_good:
-            dot_cls = "svg-good" if last_v >= p90 else "svg-bad" if last_v <= p10 else "svg-accent"
-        else:
-            dot_cls = "svg-good" if last_v <= p10 else "svg-bad" if last_v >= p90 else "svg-accent"
+    dot_cls = {"better": "svg-good", "off": "svg-bad"}.get(vital_status(last_v, p10, p90, hi_good), "svg-accent")
 
     aria = f"{label}: latest {_fmt(last_v, nd, unit)} on {dates[last_i]}"
     parts = [
@@ -1615,12 +1624,7 @@ def svg_sparkline_14d(
     Y = lambda v: pad_t + ph * (1.0 - (v - lo) / (hi - lo))
 
     last_i, last_v = valid[-1]
-    dot_cls = "svg-accent"
-    if p10 is not None and p90 is not None:
-        if hi_good:
-            dot_cls = "svg-good" if last_v >= p90 else "svg-bad" if last_v <= p10 else "svg-accent"
-        else:
-            dot_cls = "svg-good" if last_v <= p10 else "svg-bad" if last_v >= p90 else "svg-accent"
+    dot_cls = {"better": "svg-good", "off": "svg-bad"}.get(vital_status(last_v, p10, p90, hi_good), "svg-accent")
 
     aria = f"{label}: latest {_fmt(last_v, nd, unit)} on {dates[last_i]}"
     parts = [f'<svg class="spark-svg" viewBox="0 0 {w} {h}" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{esc(aria)}">']
@@ -2271,15 +2275,11 @@ def _render_hero_today(
     )
 
 
-def _render_sparklines(df: pd.DataFrame) -> str:
+def _render_sparklines(df: pd.DataFrame, rec_ctx: dict | None = None) -> str:
     if df is None or not len(df):
         return ""
     end_dt = pd.Timestamp(df["date"].max())
     last30 = df[df["date"] > end_dt - pd.Timedelta(days=30)].copy()
-    clean_mask = df["clean_home"].astype(bool) if "clean_home" in df else pd.Series(True, index=df.index)
-    base = df[clean_mask & (df["date"] > end_dt - pd.Timedelta(days=365))]
-    if len(base) < 30:
-        base = df[clean_mask]
 
     specs = [
         ("hrv", "Overnight HRV", " ms", True, 0),
@@ -2288,6 +2288,7 @@ def _render_sparklines(df: pd.DataFrame) -> str:
         ("sleep_stress", "Sleep stress", "", False, 0),
         ("in_bed_h", "Time in bed", " h", True, 1),
     ]
+    baselines = _usual_ranges_for_vitals(df, [col for col, *_ in specs], rec_ctx)
     dates = last30["date"].dt.strftime("%Y-%m-%d").tolist()
     tiles = []
     for col, label, unit, hi_good, nd in specs:
@@ -2296,10 +2297,7 @@ def _render_sparklines(df: pd.DataFrame) -> str:
         vals = [_num(v) for v in last30[col].tolist()]
         valid = [v for v in vals if v is not None]
         latest = valid[-1] if valid else None
-        s = base[col].dropna() if col in base else pd.Series(dtype=float)
-        p10 = _num(s.quantile(0.10)) if len(s) >= 10 else None
-        med = _num(s.median()) if len(s) >= 5 else None
-        p90 = _num(s.quantile(0.90)) if len(s) >= 10 else None
+        med, p10, p90 = baselines.get(col, (None, None, None))
         svg = svg_sparkline(dates, vals, p10, med, p90, label, unit, hi_good=hi_good, nd=nd)
         band_txt = f"normal {_fmt(p10, nd)}{EN_DASH}{_fmt(p90, nd)}{unit}" if (p10 is not None and p90 is not None) else ""
         tiles.append(
@@ -2703,26 +2701,21 @@ def _render_week_and_month(
     if df is not None and len(df):
         end_dt = pd.Timestamp(df["date"].max())
         last14 = df[df["date"] > end_dt - pd.Timedelta(days=14)].copy()
-        clean_mask = df["clean_home"].astype(bool) if "clean_home" in df else pd.Series(True, index=df.index)
-        base = df[clean_mask & (df["date"] > end_dt - pd.Timedelta(days=365))]
-        if len(base) < 30:
-            base = df[clean_mask]
         dates = last14["date"].dt.strftime("%Y-%m-%d").tolist()
-        rows = []
-        for col, label, unit, hi_good, nd in (
+        strip_specs = (
             ("hrv", "Overnight HRV", " ms", True, 0),
             ("rhr", "Resting HR", " bpm", False, 0),
             ("sleep_stress", "Sleep stress", "", False, 0),
-        ):
+        )
+        baselines = _usual_ranges_for_vitals(df, [col for col, *_ in strip_specs], rec_ctx)
+        rows = []
+        for col, label, unit, hi_good, nd in strip_specs:
             if col not in df:
                 continue
             vals = [_num(v) for v in last14[col].tolist()]
             valid = [v for v in vals if v is not None]
             latest = valid[-1] if valid else None
-            s = base[col].dropna() if col in base else pd.Series(dtype=float)
-            p10 = _num(s.quantile(0.10)) if len(s) >= 10 else None
-            med = _num(s.median()) if len(s) >= 5 else None
-            p90 = _num(s.quantile(0.90)) if len(s) >= 10 else None
+            med, p10, p90 = baselines.get(col, (None, None, None))
             svg = svg_sparkline_14d(dates, vals, p10, med, p90, label, unit, hi_good=hi_good, nd=nd)
             rng_txt = f"usual {_fmt(p10, nd)}{EN_DASH}{_fmt(p90, nd)}{unit}" if (p10 is not None and p90 is not None) else ""
             rows.append(

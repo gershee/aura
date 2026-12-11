@@ -158,6 +158,59 @@ def _metric_baseline_stats(
     return med, float(p10), float(p90)
 
 
+def _resolve_today_idx(work: pd.DataFrame) -> int:
+    """Index of the latest night with sleep data (matching recovery.run)."""
+    if "sleep_present" in work.columns:
+        present = np.where((work["sleep_present"] == 1.0).to_numpy())[0]
+        if len(present):
+            return int(present[-1])
+    return len(work) - 1
+
+
+def vital_status(
+    val: float | None,
+    p10: float | None,
+    p90: float | None,
+    good_hi: bool,
+) -> str:
+    """Classify a single vital against its personal normal band (p10..p90)."""
+    if val is None or p10 is None or p90 is None:
+        return "normal"
+    if good_hi:
+        if val < p10:
+            return "off"
+        if val > p90:
+            return "better"
+    else:
+        if val > p90:
+            return "off"
+        if val < p10:
+            return "better"
+    return "normal"
+
+
+def vital_usual_ranges(
+    df: pd.DataFrame | None,
+    cols: list[str] | tuple[str, ...],
+) -> dict[str, tuple[float | None, float | None, float | None]]:
+    """Compute (usual_median, p10, p90) for each vital using the canonical Today baseline.
+
+    Uses trailing 60 clean_home nights ending 3 nights before the latest sleep night
+    (fallback: last 60 valid clean_home nights prior to that cutoff; None if <10 nights).
+    Shared by Today hero range bars, signal-off verdicts, and sparkline shaded bands.
+    """
+    if df is None or not len(df):
+        return {c: (None, None, None) for c in cols}
+    work = df.sort_values("date").reset_index(drop=True) if "date" in df.columns else df.reset_index(drop=True)
+    clean_arr = (
+        work["clean_home"].astype(bool).to_numpy()
+        if "clean_home" in work.columns
+        else np.ones(len(work), dtype=bool)
+    )
+    today_idx = _resolve_today_idx(work)
+    return {c: _metric_baseline_stats(work, today_idx, c, clean_arr) for c in cols}
+
+
 def run(
     df: pd.DataFrame,
     cal_days: pd.DataFrame | None = None,
@@ -309,26 +362,15 @@ def run(
     for key, label, unit, good_hi, nd in TODAY_METRICS:
         val = _clean_float(work.loc[today_idx, key], nd) if key in work.columns else None
         med, p10, p90 = _metric_baseline_stats(work, today_idx, key, clean_arr)
-        status = "normal"
-        if val is not None and p10 is not None and p90 is not None:
-            if good_hi:
-                if val < p10:
-                    status = "off"
-                elif val > p90:
-                    status = "better"
-            else:
-                if val > p90:
-                    status = "off"
-                elif val < p10:
-                    status = "better"
+        status = vital_status(val, p10, p90, good_hi)
         item = {
             "key": key,
             "label": label,
             "unit": unit,
             "value": val,
-            "usual": _clean_float(med, nd),
-            "p10": _clean_float(p10, nd),
-            "p90": _clean_float(p90, nd),
+            "usual": med,
+            "p10": p10,
+            "p90": p90,
             "status": status,
             "better": good_hi,
         }
