@@ -830,7 +830,7 @@ UNIVERSE_JS = r"""
   // 3. ERAS
   (function initEras() {
     if (!ERAS.length) { hideSec('eras'); return; }
-    $('eras-dek').textContent = `Auto-detected ${ERAS.length} training chapter(s) from location and volume shifts.`;
+    $('eras-dek').textContent = `Auto-detected ${ERAS.length} training ${ERAS.length === 1 ? 'chapter' : 'chapters'} from location and volume shifts.`;
     const tot = Math.max(1, ERAS.reduce((s, e) => s + (e.acts || 1), 0));
     $('eras-timeline').innerHTML = ERAS.map(e =>
       `<div class="era-seg" style="flex:${Math.max(1, e.acts || 1)} 1 0;background:${esc(e.color)}" title="${esc(e.name)}"></div>`

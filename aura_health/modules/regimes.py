@@ -97,7 +97,7 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict]:
                 for sh in shifts
             ]
             txt = (
-                f"{lab[0].upper() + lab[1:]} shows {len(shifts)} regime shift(s): "
+                f"{lab[0].upper() + lab[1:]} shows {len(shifts)} regime {'shift' if len(shifts) == 1 else 'shifts'}: "
                 + "; ".join(parts)
                 + f". Current since {cur['start']}: {cur['mean']:.1f} {unit}; best segment: {best['mean']:.1f} {unit} ({best['start']}..{best['end']})."
             )

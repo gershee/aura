@@ -402,17 +402,20 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
 
     if not findings and trips:
         t0 = trips[0]
+        n_trips = len(trips)
+        t0_nights = int(t0["nights"])
         findings.append(
             Finding(
                 id="travel_summary",
                 module="travel",
                 title="Travel detected (descriptive summary)",
                 text=(
-                    f"Detected {len(trips)} qualifying trip(s) (latest: {t0['start']} to {t0['end']}, {t0['nights']} nights, {t0['kind']}). "
+                    f"Detected {n_trips} qualifying {'trip' if n_trips == 1 else 'trips'} "
+                    f"(latest: {t0['start']} to {t0['end']}, {t0_nights} {'night' if t0_nights == 1 else 'nights'}, {t0['kind']}). "
                     "Trip-level confidence intervals require at least 3 trips."
                 ),
                 confidence="info",
-                n_text=f"n={len(trips)} trip(s)",
+                n_text=f"n={n_trips} {'trip' if n_trips == 1 else 'trips'}",
             )
         )
 

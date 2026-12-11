@@ -134,7 +134,8 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict]:
 
     span_days = max(1, int((df["date"].iloc[-1] - df["date"].iloc[0]).days))
     txt = (
-        f"Across {span_days} days, the autonomic detector flagged {len(eps)} strain episode(s); "
+        f"Across {span_days} {'day' if span_days == 1 else 'days'}, the autonomic detector flagged "
+        f"{len(eps)} strain {'episode' if len(eps) == 1 else 'episodes'}; "
         f"{len(illness_like)} had no travel, late-night, or heavy-training explanation (pattern consistent with "
         f"the body fighting something — not a medical diagnosis). {cur_txt}"
     )
@@ -182,6 +183,7 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict]:
                     fired = True
                     break
             hits += int(fired)
+        med_lead = int(round(float(np.median(leads))))
         findings.append(
             Finding(
                 id="anom_lead",
@@ -189,7 +191,7 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict]:
                 title="Evening-before early warning",
                 text=(
                     f"In {early} of {len(leads)} illness-like episodes, overnight signals were already elevated at least "
-                    f"one night before the peak (median lead {np.median(leads):.0f} night(s)). A simple check "
+                    f"one night before the peak (median lead {med_lead} {'night' if med_lead == 1 else 'nights'}). A simple check "
                     f"(resting HR >= +4 bpm and HRV down >= 15%) fired early in {hits} of {len(leads)} episodes."
                 ),
                 confidence="info",

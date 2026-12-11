@@ -752,7 +752,7 @@ def render_extra_deep_cards_drawer(
     return (
         '<details class="mod-drawer">'
         '<summary><span class="drawer-title">More personal insights</span>'
-        f'<span class="drawer-count">{len(extra)} insight(s)</span></summary>'
+        f'<span class="drawer-count">{len(extra)} {"insight" if len(extra) == 1 else "insights"}</span></summary>'
         f'<div class="drawer-body"><div class="insights-grid" style="margin-top:8px">{rendered}</div></div>'
         "</details>"
     )

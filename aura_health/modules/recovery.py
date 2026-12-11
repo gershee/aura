@@ -332,7 +332,8 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
     else:
         tonight.append("Recovery debt is manageable; normal activity looks fine.")
     if nights_to_clear > 0:
-        tonight.append(f"At low strain, recovery debt clears below 25 in ~{nights_to_clear} clean night(s).")
+        n_word = "night" if nights_to_clear == 1 else "nights"
+        tonight.append(f"At low strain, recovery debt clears below 25 in ~{nights_to_clear} clean {n_word}.")
 
     verdict = {
         "depleted": "Accumulated strain is high. Prioritise rest and an early night.",

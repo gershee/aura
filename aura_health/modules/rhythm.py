@@ -144,7 +144,7 @@ def run(df: pd.DataFrame) -> tuple[list[Finding], dict[str, Any]]:
                 for d, _, label, unit, _, nd, eff in sorted(sig, key=lambda t: -abs(t[6].g or 0.0))[:4]
             ]
             txt = (
-                f"Across clean home days, your weekly rhythm shows {len(sig)} weekday shift(s) surviving FDR: "
+                f"Across clean home days, your weekly rhythm shows {len(sig)} weekday {'shift' if len(sig) == 1 else 'shifts'} surviving FDR: "
                 + "; ".join(parts)
                 + f". Strongest: {pdow} {plab} ({peff.diff:+.{pnd}f}{punit}, n={peff.n_exp} vs {peff.n_ctl}, {fmt_q(peff.q)})."
             )

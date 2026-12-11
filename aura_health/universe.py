@@ -770,7 +770,7 @@ def _privacy_footer_text(priv: dict[str, Any]) -> str:
     hidden = int(priv.get("starts_hidden", 0))
     return (
         f"Privacy zones ON: first/last {trim_m} m trimmed from routes; "
-        f"{hidden} start(s) within {rad_m} m of detected home masked. "
+        f"{hidden} {'start' if hidden == 1 else 'starts'} within {rad_m} m of detected home masked. "
         "Map coastlines via Natural Earth / world-atlas."
     )
 

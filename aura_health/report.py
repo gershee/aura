@@ -329,7 +329,8 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
             cls = "good" if trend <= -2 else ("bad" if trend >= 4 else "neutral")
             pills.append(f'<span class="stat-pill {cls}">7d trend {trend:+.0f}</span>')
         if clear_n is not None:
-            msg = "Recovery debt clear" if clear_n == 0 else f"~{clear_n} night(s) to clear"
+            n_word = "night" if int(clear_n) == 1 else "nights"
+            msg = "Recovery debt clear" if clear_n == 0 else f"~{clear_n} {n_word} to clear"
             pills.append(f'<span class="stat-pill neutral">{esc(msg)}</span>')
 
         sick = today.get("sick") or {}
@@ -407,7 +408,7 @@ def _render_today(df: pd.DataFrame, ctx: dict[str, Any]) -> str:
         '<div class="card hero">'
         f'<div class="eyebrow">Activity overview &middot; {esc(last_date)}</div>'
         '<div class="band-headline">Activities Ready</div>'
-        '<p class="verdict">Sleep and HRV metrics are not present in your connected source(s), so overnight recovery debt is skipped.</p>'
+        '<p class="verdict">Sleep and HRV metrics are not present in your connected sources, so overnight recovery debt is skipped.</p>'
         '<div class="metric-grid">'
         f'<div class="metric-tile"><div class="metric-lab">Activities</div><div class="metric-val">{esc(act_sum.get("total_activities", 0))}</div></div>'
         f'<div class="metric-tile"><div class="metric-lab">Total runs</div><div class="metric-val">{esc(act_sum.get("total_runs", 0))}</div></div>'
@@ -588,7 +589,7 @@ def _render_details(df: pd.DataFrame, findings: list[Finding], deep_data: dict[s
         drawers.append(
             '<details class="mod-drawer">'
             f'<summary><span class="drawer-title">{esc(MODULE_LABELS.get(mod, mod))}</span>'
-            f'<span class="drawer-count">{len(fs_sorted)} item(s)</span></summary>'
+            f'<span class="drawer-count">{len(fs_sorted)} {"item" if len(fs_sorted) == 1 else "items"}</span></summary>'
             f'<div class="drawer-body">{body}</div></details>'
         )
 
