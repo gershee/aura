@@ -1,5 +1,7 @@
 # Aura
 
+[![CI](https://github.com/gershee/aura/actions/workflows/ci.yml/badge.svg)](https://github.com/gershee/aura/actions/workflows/ci.yml)
+
 **Local-first personal health insight engine, Universe training maps, and "Ask Aura" Q&A.**
 
 Aura merges data from your watches and fitness apps into a phone-first, self-contained HTML health report—combining last-night recovery bars, plain-English findings, a gated 13-card statistical deep-insights suite, interactive **Universe** maps (3D globe, every-mile city maps, calendar heatmap, HR race replay), and a grounded Q&A assistant.
