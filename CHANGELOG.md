@@ -2,6 +2,11 @@
 
 All notable changes to Aura (`aura-health`) are documented here.
 
+## [Unreleased]
+
+### Added
+- **Interactive hero globe**: drag to rotate (latitude-clamped, with inertia), pinch / wheel / ctrl-wheel zoom from 1x to 4x, double-tap or double-click to reset, the auto camera pauses on interaction and eases back after 4 s idle, a hint chip fades after first use, a circular hit target with `touch-action` lets swipes outside the globe keep scrolling the page, and desktop drags no longer select text. `window.__globeCtrl.getState()` exposes camera state for UI checks.
+
 ## [2.0.0] — Multi-Source Engine, Universe Visuals, Deep Insights & Ask Aura
 
 > **Preserving v1:** The original single-source Garmin engine from prior releases is preserved at git tag `v1` (`v1 = Garmin-only engine, see tag v1`).
