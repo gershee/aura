@@ -76,6 +76,8 @@ body.u-standalone {
   flex-direction: column;
   justify-content: space-between;
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
   background: radial-gradient(circle at 50% 45%, #0c1222 0%, #05060a 72%);
   border-radius: 18px;
   border: 1px solid var(--u-line);
@@ -149,7 +151,37 @@ body.u-standalone {
 .u-pdot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
 /* Hero Globe */
-#globe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#globe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
+/* Circular hit target over the globe: drags inside rotate, swipes outside still scroll the page. */
+#globe-hit {
+  position: absolute;
+  z-index: 2;
+  border-radius: 50%;
+  touch-action: none;
+  cursor: grab;
+  -webkit-tap-highlight-color: transparent;
+}
+#globe-hit.is-dragging { cursor: grabbing; }
+.globe-hint {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-family: var(--u-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--u-text2);
+  background: rgba(11, 13, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 450ms ease, transform 450ms ease;
+}
+.globe-hint.is-hidden { opacity: 0; transform: translateY(-4px); }
 .open-top {
   position: relative;
   z-index: 4;
@@ -187,6 +219,7 @@ body.u-standalone {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  pointer-events: none;
 }
 .open-title {
   font-size: clamp(22px, 5.5vw, 34px);
@@ -198,7 +231,7 @@ body.u-standalone {
 .open-sub { font-size: 13.5px; color: var(--u-text2); }
 .open-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .open-facts { font-family: var(--u-mono); font-size: 11.5px; color: var(--u-text2); }
-.open-actions { display: flex; gap: 8px; }
+.open-actions { display: flex; gap: 8px; pointer-events: auto; }
 
 /* Numbers */
 .num-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -350,6 +383,7 @@ body.u-standalone {
 UNIVERSE_MARKUP = """
 <section class="u-sec" id="open">
   <canvas id="globe-canvas"></canvas>
+  <div id="globe-hit" aria-hidden="true"></div>
   <div class="open-top">
     <div class="open-odo">
       <div class="open-year u-num" id="open-year"></div>
@@ -361,6 +395,7 @@ UNIVERSE_MARKUP = """
     </div>
   </div>
   <div class="open-bottom">
+    <div class="globe-hint" id="globe-hint">drag to spin &middot; pinch to zoom</div>
     <div class="open-title" id="open-title">Years in Motion</div>
     <div class="open-sub" id="open-sub"></div>
     <div class="open-bar">
@@ -719,24 +754,50 @@ UNIVERSE_JS = r"""
       }
     }
     const cLat0 = (U.center && U.center[0]) || 38, cLng0 = (U.center && U.center[1]) || -95;
-    let W = 400, H = 560, R = 180, cx = 200, cy = 270;
+    const openSec = $('open'), hitEl = $('globe-hit'), hintEl = $('globe-hint');
+    let W = 400, H = 560, baseR = 180, cx = 200, cy = 270;
     function resize() {
       const r = canvas.getBoundingClientRect(), d = dpr();
       W = Math.max(280, r.width || 400); H = Math.max(360, r.height || 560);
       canvas.width = Math.round(W * d); canvas.height = Math.round(H * d);
       ctx.setTransform(d, 0, 0, d, 0, 0);
-      R = Math.min(W * 0.43, H * 0.34); cx = W * 0.5; cy = H * 0.46;
+      baseR = Math.min(W * 0.43, H * 0.34); cx = W * 0.5; cy = H * 0.46;
+      if (hitEl) {
+        hitEl.style.left = `${(cx - baseR).toFixed(1)}px`;
+        hitEl.style.top = `${(cy - baseR).toFixed(1)}px`;
+        hitEl.style.width = `${(baseR * 2).toFixed(1)}px`;
+        hitEl.style.height = `${(baseR * 2).toFixed(1)}px`;
+      }
     }
     let progress = frameParam !== null ? frameParam : (stillMode ? 0.92 : 0.08);
-    let playing = false, rafId = 0, t0 = 0;
+    let playing = false, rafId = 0, lastTs = 0;
+    const PLAY_MS = 7500;
+
+    // Camera: 'auto' follows the story, 'user' while dragged/zoomed, 'easing' while gliding back to auto.
+    const MIN_LAT = -78, MAX_LAT = 78, MIN_ZOOM = 1, MAX_ZOOM = 4;
+    const RESUME_DELAY_MS = 4000, EASE_BACK_MS = 1400;
+    let zoom = 1, viewLat = 0, viewLng = 0, cameraMode = 'auto';
+    let userInteracting = false, velLng = 0, velLat = 0, lastMoveTs = 0;
+    let resumeTimer = 0, easeStart = null, pausedByUser = false, hintDismissed = false;
+    const normLng = ln => (((ln % 360) + 540) % 360) - 180;
+    const clampLat = la => Math.max(MIN_LAT, Math.min(MAX_LAT, la));
+    function autoCam(p) {
+      return {
+        lat: Math.max(-45, Math.min(55, cLat0 * 0.72 + Math.sin(p * Math.PI) * 10)),
+        lng: normLng(cLng0 + (p - 0.85) * 85)
+      };
+    }
 
     function render(p) {
       progress = Math.max(0, Math.min(1, p));
       const u = Math.min(1, progress / 0.92);
-      const lonDeg = cLng0 + (progress - 0.85) * 85;
-      const latDeg = Math.max(-45, Math.min(55, cLat0 * 0.72 + Math.sin(progress * Math.PI) * 10));
-      const cL = Math.cos(lonDeg * RAD), sL = Math.sin(lonDeg * RAD);
-      const cP = Math.cos(latDeg * RAD), sP = Math.sin(latDeg * RAD);
+      if (cameraMode === 'auto') {
+        const a = autoCam(progress);
+        viewLat = a.lat; viewLng = a.lng; zoom = 1;
+      }
+      const R = baseR * zoom;
+      const cL = Math.cos(viewLng * RAD), sL = Math.sin(viewLng * RAD);
+      const cP = Math.cos(viewLat * RAD), sP = Math.sin(viewLat * RAD);
 
       ctx.clearRect(0, 0, W, H);
       const halo = ctx.createRadialGradient(cx, cy, R * 0.86, cx, cy, R * 1.32);
@@ -813,6 +874,7 @@ UNIVERSE_JS = r"""
         }
         ctx.stroke();
       }
+      const dotScale = 1 + (zoom - 1) * 0.2;
       let cumMi = 0, curPt = pts[0] || null, shownN = 0;
       for (let i = 0; i < pts.length; i++) {
         const pt = pts[i];
@@ -824,9 +886,9 @@ UNIVERSE_JS = r"""
         const aFade = 0.35 + 0.65 * Math.min(1, rv[2] * 1.4);
         ctx.fillStyle = pt.col;
         ctx.globalAlpha = 0.22 * aFade;
-        ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(x, y, 5.5 * dotScale, 0, Math.PI * 2); ctx.fill();
         ctx.globalAlpha = 0.72 * aFade;
-        ctx.beginPath(); ctx.arc(x, y, 2.3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(x, y, 2.3 * dotScale, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();
 
@@ -843,25 +905,254 @@ UNIVERSE_JS = r"""
       $('open-facts').textContent = `${STATS.earth_cmp} around Earth \u00b7 ${STATS.total_hours} hrs`;
     }
 
-    function tick(ts) {
-      if (!playing) return;
-      if (!t0) t0 = ts - progress * 7500;
-      const np = Math.min(1, (ts - t0) / 7500);
-      render(np);
-      if (np < 1) rafId = requestAnimationFrame(tick);
-      else { playing = false; }
+    const hasInertia = () => !userInteracting && Math.hypot(velLng, velLat) >= 0.0015;
+    const needsLoop = () => playing || hasInertia() || cameraMode === 'easing';
+    function ensureLoop() {
+      if (needsLoop() && !rafId) { lastTs = 0; rafId = requestAnimationFrame(tick); }
     }
+    function tick(ts) {
+      rafId = 0;
+      if (!needsLoop()) return;
+      const dt = lastTs ? Math.min(80, ts - lastTs) : 16;
+      lastTs = ts;
+      if (playing) {
+        progress = Math.min(1, progress + dt / PLAY_MS);
+        if (progress >= 1) playing = false;
+      }
+      if (hasInertia()) {
+        viewLng = normLng(viewLng + velLng * dt);
+        viewLat = clampLat(viewLat + velLat * dt);
+        if (viewLat <= MIN_LAT || viewLat >= MAX_LAT) velLat = 0;
+        const decay = Math.pow(0.925, dt / 16.667);
+        velLng *= decay; velLat *= decay;
+        if (!hasInertia()) { velLng = 0; velLat = 0; }
+      }
+      if (cameraMode === 'easing' && easeStart) {
+        const t = Math.min(1, (performance.now() - easeStart.ts) / easeStart.duration);
+        const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const a = autoCam(progress);
+        viewLat = easeStart.lat + (a.lat - easeStart.lat) * k;
+        viewLng = normLng(easeStart.lng + normLng(a.lng - easeStart.lng) * k);
+        zoom = easeStart.zoom + (1 - easeStart.zoom) * k;
+        if (t >= 1) { cameraMode = 'auto'; easeStart = null; }
+      }
+      render(progress);
+      if (needsLoop()) rafId = requestAnimationFrame(tick);
+    }
+
+    // --- User interaction: drag to rotate (with inertia), pinch / wheel zoom, double-tap reset ---
+    const activePointers = new Map();
+    let dragId = null, startX = 0, startY = 0, prevX = 0, prevY = 0, dragMoved = false, hadPinch = false;
+    let pinchStart = null;
+    let lastTapTs = 0, lastTapX = 0, lastTapY = 0, lastResetTs = 0;
+    const isControl = t => t && t.closest && t.closest('.open-actions, button, a');
+    const clampZoom = z => (z <= 1.015 ? 1 : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)));
+
+    if (hintEl && window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      hintEl.textContent = 'drag to spin \u00b7 scroll to zoom';
+    }
+    function dismissHint() {
+      if (hintDismissed) return;
+      hintDismissed = true;
+      if (hintEl) { hintEl.classList.add('is-hidden'); hintEl.setAttribute('aria-hidden', 'true'); }
+    }
+    function cancelResume() {
+      if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = 0; }
+      easeStart = null;
+    }
+    function beginUserControl() {
+      cancelResume();
+      if (playing) { playing = false; pausedByUser = true; }
+      cameraMode = 'user';
+    }
+    function beginEaseBack(durationMs, resumeStory) {
+      velLng = 0; velLat = 0;
+      easeStart = { ts: performance.now(), lat: viewLat, lng: viewLng, zoom, duration: durationMs };
+      cameraMode = 'easing';
+      if (resumeStory && progress < 1 && !stillMode) { playing = true; pausedByUser = false; }
+      ensureLoop();
+    }
+    function scheduleResume() {
+      cancelResume();
+      if (stillMode) return;
+      resumeTimer = setTimeout(() => {
+        resumeTimer = 0;
+        if (userInteracting) return;
+        beginEaseBack(EASE_BACK_MS, pausedByUser);
+      }, RESUME_DELAY_MS);
+    }
+    function resetView() {
+      dismissHint();
+      cancelResume();
+      velLng = 0; velLat = 0;
+      lastResetTs = performance.now();
+      if (stillMode) { cameraMode = 'auto'; zoom = 1; render(progress); return; }
+      beginEaseBack(280, pausedByUser);
+    }
+    function applyDragDelta(dx, dy, dtMs) {
+      const degPerPx = 180 / (Math.PI * Math.max(40, baseR * zoom));
+      const dLng = -dx * degPerPx, dLat = dy * degPerPx;
+      viewLng = normLng(viewLng + dLng);
+      viewLat = clampLat(viewLat + dLat);
+      if (dtMs > 0 && dtMs < 120) {
+        const iLng = Math.max(-0.25, Math.min(0.25, dLng / dtMs));
+        const iLat = Math.max(-0.25, Math.min(0.25, dLat / dtMs));
+        velLng = velLng * 0.45 + iLng * 0.55;
+        velLat = velLat * 0.45 + iLat * 0.55;
+      }
+    }
+    function localXY(clientX, clientY) {
+      const rc = canvas.getBoundingClientRect();
+      return [clientX - rc.left, clientY - rc.top];
+    }
+    function isInsideDisc(clientX, clientY, pointerType) {
+      const [mx, my] = localXY(clientX, clientY);
+      const hitR = pointerType === 'touch' ? baseR : Math.max(baseR, baseR * zoom);
+      return Math.hypot(mx - cx, my - cy) <= hitR;
+    }
+    // Block the browser's own pinch-zoom only when a two-finger gesture targets the globe.
+    function touchOnGlobe(touches) {
+      if (activePointers.size > 0) return true;
+      for (let i = 0; i < touches.length; i++) {
+        if (isInsideDisc(touches[i].clientX, touches[i].clientY, 'touch')) return true;
+      }
+      return false;
+    }
+    const blockPinch = ev => { if (ev.touches.length >= 2 && touchOnGlobe(ev.touches)) ev.preventDefault(); };
+    openSec.addEventListener('touchstart', blockPinch, { passive: false });
+    openSec.addEventListener('touchmove', blockPinch, { passive: false });
+
+    openSec.addEventListener('pointerdown', ev => {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (isControl(ev.target)) return;
+      if (activePointers.size === 0 && !isInsideDisc(ev.clientX, ev.clientY, ev.pointerType)) return;
+      if (ev.pointerType === 'mouse') ev.preventDefault(); // no text selection while dragging
+      activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      beginUserControl();
+      userInteracting = true;
+      if (hitEl) hitEl.classList.add('is-dragging');
+      try { openSec.setPointerCapture(ev.pointerId); } catch (_) {}
+      if (activePointers.size === 1) {
+        hadPinch = false; dragMoved = false; pinchStart = null;
+        dragId = ev.pointerId;
+        startX = prevX = ev.clientX; startY = prevY = ev.clientY;
+        velLng = 0; velLat = 0;
+        lastMoveTs = performance.now();
+      } else if (activePointers.size >= 2) {
+        hadPinch = true; dragMoved = true; dragId = null;
+        velLng = 0; velLat = 0;
+        dismissHint();
+        const p = [...activePointers.values()];
+        const dist = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
+        pinchStart = { dist: Math.max(10, dist), zoom, midX: (p[0].x + p[1].x) * 0.5, midY: (p[0].y + p[1].y) * 0.5 };
+      }
+    });
+
+    openSec.addEventListener('pointermove', ev => {
+      if (!activePointers.has(ev.pointerId)) return;
+      activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activePointers.size >= 2 && pinchStart) {
+        const p = [...activePointers.values()];
+        const dist = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
+        const midX = (p[0].x + p[1].x) * 0.5, midY = (p[0].y + p[1].y) * 0.5;
+        zoom = clampZoom(pinchStart.zoom * (dist / pinchStart.dist));
+        const mdx = midX - pinchStart.midX, mdy = midY - pinchStart.midY;
+        if (mdx || mdy) applyDragDelta(mdx, mdy, 0);
+        pinchStart.midX = midX; pinchStart.midY = midY;
+        render(progress);
+      } else if (activePointers.size === 1 && dragId === ev.pointerId) {
+        const dx = ev.clientX - prevX, dy = ev.clientY - prevY;
+        if (!dx && !dy) return;
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 3) { dragMoved = true; dismissHint(); }
+        const now = performance.now();
+        const dtMs = Math.max(4, now - lastMoveTs);
+        lastMoveTs = now; prevX = ev.clientX; prevY = ev.clientY;
+        applyDragDelta(dx, dy, dtMs);
+        render(progress);
+      }
+    });
+
+    function endPointer(ev) {
+      if (!activePointers.has(ev.pointerId)) return;
+      activePointers.delete(ev.pointerId);
+      if (activePointers.size === 1 && pinchStart) {
+        // Pinch -> one finger left: continue as a plain drag from where it is.
+        const [[remId, remPt]] = activePointers.entries();
+        pinchStart = null; dragId = remId;
+        prevX = remPt.x; prevY = remPt.y;
+        velLng = 0; velLat = 0;
+        lastMoveTs = performance.now();
+        return;
+      }
+      if (activePointers.size !== 0) return;
+      userInteracting = false;
+      if (hitEl) hitEl.classList.remove('is-dragging');
+      dragId = null; pinchStart = null;
+      if (ev.type === 'pointerup' && ev.pointerType === 'touch' && !dragMoved && !hadPinch) {
+        const [mx, my] = localXY(ev.clientX, ev.clientY);
+        if (Math.hypot(mx - cx, my - cy) <= Math.max(baseR, baseR * zoom) * 1.05) {
+          const now = Date.now();
+          if (now - lastTapTs < 320 && Math.hypot(mx - lastTapX, my - lastTapY) < 38) {
+            lastTapTs = 0; hadPinch = false; dragMoved = false;
+            resetView();
+            return;
+          }
+          lastTapTs = now; lastTapX = mx; lastTapY = my;
+        }
+      }
+      if (performance.now() - lastMoveTs > 90 || !dragMoved || hadPinch) { velLng = 0; velLat = 0; }
+      else ensureLoop();
+      scheduleResume();
+      hadPinch = false; dragMoved = false;
+    }
+    openSec.addEventListener('pointerup', endPointer);
+    openSec.addEventListener('pointercancel', endPointer);
+
+    // Wheel over the globe zooms in/out (ctrl+wheel = trackpad pinch works anywhere in the hero).
+    // At 1x, scrolling down falls through so the page still scrolls.
+    openSec.addEventListener('wheel', ev => {
+      if (isControl(ev.target)) return;
+      if (!ev.ctrlKey && !isInsideDisc(ev.clientX, ev.clientY, 'mouse')) return;
+      const dy = ev.deltaY * (ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 100 : 1);
+      if (!dy) return;
+      if (zoom <= 1.01 && dy > 0 && !ev.ctrlKey) return;
+      ev.preventDefault();
+      dismissHint();
+      beginUserControl();
+      const factor = ev.ctrlKey ? Math.exp(-dy * 0.01) : Math.max(0.75, Math.min(1.35, Math.exp(-dy * 0.0022)));
+      zoom = clampZoom(zoom * factor);
+      velLng = 0; velLat = 0;
+      render(progress);
+      scheduleResume();
+    }, { passive: false });
+
+    openSec.addEventListener('dblclick', ev => {
+      if (isControl(ev.target)) return;
+      if (performance.now() - lastResetTs < 400) return;
+      if (!isInsideDisc(ev.clientX, ev.clientY, 'mouse')) return;
+      ev.preventDefault();
+      resetView();
+    });
+
     $('open-replay').addEventListener('click', () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      playing = true; t0 = 0; progress = 0; rafId = requestAnimationFrame(tick);
+      cancelResume();
+      pausedByUser = false; velLng = 0; velLat = 0;
+      cameraMode = 'auto'; zoom = 1;
+      playing = true; progress = 0;
+      render(0);
+      ensureLoop();
     });
     resize();
     render(progress);
     if (!stillMode && frameParam === null) {
-      playing = true; rafId = requestAnimationFrame(tick);
+      playing = true; ensureLoop();
     }
     window.addEventListener('resize', () => { resize(); render(progress); });
-    window.__globeCtrl = { render, stop: () => { playing = false; if (rafId) cancelAnimationFrame(rafId); } };
+    window.__globeCtrl = {
+      render,
+      stop: () => { playing = false; cancelResume(); if (rafId) cancelAnimationFrame(rafId); rafId = 0; },
+      getState: () => ({ progress, playing, cameraMode, viewLat, viewLng, zoom, cx, cy, baseR, hintDismissed })
+    };
   })();
 
   // 2. NUMBERS
