@@ -6,6 +6,7 @@ import gzip
 import itertools
 import json
 import os
+import re
 import statistics
 import time
 from pathlib import Path
@@ -57,7 +58,12 @@ def _parse_utc(v: Any) -> dt.datetime | None:
     try:
         if isinstance(v, (int, float)):
             return dt.datetime.fromtimestamp(v / 1000.0, dt.timezone.utc)
-        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        s = str(v).strip().replace("Z", "+00:00")
+        # Garmin sends e.g. "2026-10-14T03:00:00.0"; Python 3.10's fromisoformat only accepts 3 or 6 fraction digits.
+        m = re.match(r"^(.*T\d{2}:\d{2}:\d{2})\.(\d+)(.*)$", s)
+        if m:
+            s = f"{m.group(1)}.{(m.group(2) + '000000')[:6]}{m.group(3)}"
+        t = dt.datetime.fromisoformat(s)
         return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
     except Exception:
         return None

@@ -18,8 +18,6 @@ jobs:
     name: tests (py${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      TZ: America/New_York   # test_garmin_fixtures assumes a local zone; TODO make tz-independent
     strategy:
       fail-fast: false
       matrix:
