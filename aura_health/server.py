@@ -823,9 +823,17 @@ a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visibl
 }
 
 @media (max-width: 520px) {
-  .hub-card { padding: 15px 16px; }
-  .ask-form { flex-direction: column; }
-  .btn-primary { width: 100%; }
+  .hub-card { padding: 13px 14px; }
+  .ask-card { gap: 8px; }
+  .ask-input { min-height: 40px; font-size: 14px; padding: 0 11px; }
+  .btn-primary { min-height: 40px; padding: 0 14px; font-size: 14px; }
+  .hub-chip { min-height: 29px; padding: 3px 10px; font-size: 12px; }
+  .crunch-card { gap: 8px; padding: 11px 12px; }
+  .crunch-chip { min-height: 31px; padding: 3px 10px; font-size: 12.5px; }
+  .crunch-question { min-height: 38px; }
+  .crunch-submit { min-height: 40px; }
+  .offline-banner { padding: 8px 11px; font-size: 12.5px; line-height: 1.4; }
+  .hub-sec-dek { font-size: 13px; }
   .visual-report { width: 76px; height: 76px; }
   .ring-svg { width: 76px; height: 76px; }
   .visual-ask { width: 68px; height: 58px; }

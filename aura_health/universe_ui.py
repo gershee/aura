@@ -85,9 +85,9 @@ body.u-standalone {
 .u-standalone .u-sec#open {
   border-radius: 0;
   border: none;
-  min-height: 100svh;
-  height: 100svh;
-  max-height: 980px;
+  min-height: 520px;
+  height: calc(100svh - 46px);
+  max-height: 940px;
 }
 
 /* Scroll progress bar & desktop section dot-rail */
@@ -424,7 +424,7 @@ body.u-standalone {
 .map-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
 .stage-box { border-radius: 16px; overflow: hidden; border: 1px solid var(--u-line); background: #060810; }
 .canvas-wrap { position: relative; overflow: hidden; }
-#map-canvas { display: block; width: 100%; height: min(62vh, 460px); touch-action: pan-y; cursor: crosshair; }
+#map-canvas { display: block; width: 100%; height: min(50vh, 395px); touch-action: pan-y; cursor: crosshair; }
 #replay-canvas { display: block; width: 100%; height: min(50vh, 360px); touch-action: pan-y; cursor: grab; }
 .zoom-stack { position: absolute; top: 10px; right: 10px; z-index: 4; display: flex; flex-direction: column; gap: 6px; }
 .zoom-stack button {
