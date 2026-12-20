@@ -35,6 +35,10 @@ _AUTHOR_ONLY_FILES = {"LICENSE", "README.md"}
 _REPO_URL_FILES = {"README.md", "install.sh", "CHANGELOG.md"}
 _REPO_SLUG = "ge" + "rshee/aura"
 _LABS_NAME = "ge" + "rsh labs"
+_PUBLIC_SITES = (
+    "aura." + "ge" + "rshee.com",
+    "tryaura." + "ge" + "rshee.com",
+)
 
 
 class TestPrivacy(unittest.TestCase):
@@ -65,6 +69,8 @@ class TestPrivacy(unittest.TestCase):
                         if rel in _AUTHOR_ONLY_FILES and _LABS_NAME in low_line:
                             continue
                         if (rel in _REPO_URL_FILES or rel.startswith("docs/")) and _REPO_SLUG in low_line:
+                            continue
+                        if rel == "README.md" and any(site in low_line for site in _PUBLIC_SITES):
                             continue
                     violations.append(f"{rel}:{lineno}: matched {tok!r}")
         self.assertEqual(violations, [], "Privacy scan violations found:\n" + "\n".join(violations))
