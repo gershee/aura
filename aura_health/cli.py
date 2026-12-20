@@ -287,6 +287,8 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 
 def _cmd_serve(args: argparse.Namespace) -> int:
     cfg = load_config()
+    if args.llm is not None:
+        cfg.llm.provider = args.llm
     creds = CredentialStore()
     if args.demo:
         _base, df, details, acts = _ensure_demo_data(days=DEFAULT_DEMO_DAYS, force_refresh=False)
@@ -386,8 +388,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ask.add_argument("--show-pack", action="store_true")
     sp_ask.set_defaults(func=_cmd_ask)
 
-    sp_srv = sub.add_parser("serve", help="Start local web UI on 127.0.0.1 with report + Ask Aura")
+    sp_srv = sub.add_parser("serve", help="Start local web UI on 127.0.0.1 with hub, report, universe, and Ask Aura")
     sp_srv.add_argument("--port", type=int, default=8765)
+    sp_srv.add_argument("--llm", choices=["none", "anthropic", "gemini", "openai"], default=None, help="Override configured LLM provider")
     sp_srv.add_argument("--demo", action="store_true")
     sp_srv.add_argument("--no-open", action="store_true")
     sp_srv.set_defaults(func=_cmd_serve)
