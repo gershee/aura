@@ -85,7 +85,86 @@ body.u-standalone {
 .u-standalone .u-sec#open {
   border-radius: 0;
   border: none;
-  height: min(92svh, 820px);
+  min-height: 520px;
+  height: calc(100svh - 46px);
+  max-height: 940px;
+}
+
+/* Scroll progress bar & desktop section dot-rail */
+#u-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  z-index: 120;
+  background: rgba(255, 255, 255, 0.04);
+  pointer-events: none;
+}
+#u-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--u-accent), #ff8a3d);
+  box-shadow: 0 0 12px rgba(252, 76, 2, 0.65);
+  transition: width 80ms linear;
+}
+#u-dot-nav { display: none; }
+@media (min-width: 1120px) {
+  #u-progress-bar { height: 2px; }
+  #u-dot-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    position: fixed;
+    right: 20px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 110;
+  }
+  #u-dot-nav a {
+    position: relative;
+    width: 12px;
+    height: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+  }
+  #u-dot-nav a::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.24);
+    transition: transform 200ms ease, background 200ms ease, box-shadow 200ms ease;
+  }
+  #u-dot-nav a.active::before {
+    background: var(--u-accent);
+    transform: scale(1.45);
+    box-shadow: 0 0 10px rgba(252, 76, 2, 0.8);
+  }
+  #u-dot-nav a span {
+    position: absolute;
+    right: 22px;
+    white-space: nowrap;
+    font-family: var(--u-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--u-text2);
+    background: rgba(11, 13, 20, 0.94);
+    border: 1px solid var(--u-line-strong);
+    padding: 4px 9px;
+    border-radius: 8px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(6px);
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+  #u-dot-nav a:hover span, #u-dot-nav a:focus-visible span {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 .u-wrap { max-width: 960px; margin: 0 auto; width: 100%; }
 .u-head { margin-bottom: 16px; }
@@ -194,8 +273,8 @@ body.u-standalone {
 }
 .open-year {
   font-family: var(--u-mono);
-  font-size: clamp(28px, 7vw, 44px);
-  font-weight: 300;
+  font-size: clamp(32px, 8.2vw, 52px);
+  font-weight: 200;
   letter-spacing: -0.04em;
   line-height: 1;
   color: var(--u-text);
@@ -210,28 +289,119 @@ body.u-standalone {
   color: var(--u-text2);
 }
 .open-counters { text-align: right; font-family: var(--u-mono); font-size: 12px; color: var(--u-text2); line-height: 1.4; }
-.open-counters strong { display: block; font-size: clamp(19px, 4.8vw, 28px); font-weight: 600; color: var(--u-text); }
+.open-counters strong { display: block; font-size: clamp(20px, 5vw, 28px); font-weight: 300; color: var(--u-text); letter-spacing: -0.02em; }
 .open-bottom {
   position: relative;
   z-index: 4;
-  padding: 14px 18px 16px;
-  background: linear-gradient(to top, rgba(5, 6, 10, 0.92) 0%, rgba(5, 6, 10, 0.55) 60%, transparent 100%);
+  padding: 20px 18px 18px;
+  background: linear-gradient(to top, rgba(5, 6, 10, 0.94) 18%, rgba(5, 6, 10, 0.62) 68%, transparent 100%);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
   pointer-events: none;
 }
-.open-title {
-  font-size: clamp(22px, 5.5vw, 34px);
-  font-weight: 750;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-  color: var(--u-text);
+.open-stage-slot {
+  position: relative;
+  width: 100%;
+  max-width: 560px;
+  min-height: 98px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
-.open-sub { font-size: 13.5px; color: var(--u-text2); }
-.open-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.open-live-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  pointer-events: none;
+  will-change: opacity;
+}
+.open-live-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  transition: opacity 220ms ease;
+}
+.open-live-era {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--u-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+.open-live-quote {
+  font-size: clamp(16px, 4.4vw, 21px);
+  font-weight: 500;
+  line-height: 1.28;
+  color: var(--u-text);
+  max-width: 34ch;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.open-live-meta {
+  font-family: var(--u-mono);
+  font-size: 12px;
+  color: var(--u-text2);
+}
+.open-title-wrap {
+  opacity: 0;
+  transform: translateY(10px);
+  will-change: opacity, transform;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.open-title {
+  font-size: clamp(24px, 6vw, 38px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.04;
+  background: linear-gradient(180deg, #ffffff 10%, #aeb8cc 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.open-sub { font-size: 13.5px; color: var(--u-text2); letter-spacing: 0.02em; }
 .open-facts { font-family: var(--u-mono); font-size: 11.5px; color: var(--u-text2); }
-.open-actions { display: flex; gap: 8px; pointer-events: auto; }
+.open-actions {
+  margin-top: 2px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+.open-actions .u-btn {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  background: rgba(11, 13, 20, 0.76);
+  min-height: 38px;
+  padding: 6px 16px;
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .aura-universe *, .aura-universe *::before, .aura-universe *::after,
+  #u-progress-fill, #u-dot-nav a::before, #u-dot-nav a span {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
 
 /* Numbers */
 .num-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -254,7 +424,7 @@ body.u-standalone {
 .map-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
 .stage-box { border-radius: 16px; overflow: hidden; border: 1px solid var(--u-line); background: #060810; }
 .canvas-wrap { position: relative; overflow: hidden; }
-#map-canvas { display: block; width: 100%; height: min(62vh, 460px); touch-action: pan-y; cursor: crosshair; }
+#map-canvas { display: block; width: 100%; height: min(50vh, 395px); touch-action: pan-y; cursor: crosshair; }
 #replay-canvas { display: block; width: 100%; height: min(50vh, 360px); touch-action: pan-y; cursor: grab; }
 .zoom-stack { position: absolute; top: 10px; right: 10px; z-index: 4; display: flex; flex-direction: column; gap: 6px; }
 .zoom-stack button {
@@ -381,6 +551,9 @@ body.u-standalone {
 """
 
 UNIVERSE_MARKUP = """
+<div id="u-progress-bar" aria-hidden="true"><div id="u-progress-fill"></div></div>
+<nav id="u-dot-nav" aria-label="Sections"></nav>
+
 <section class="u-sec" id="open">
   <canvas id="globe-canvas"></canvas>
   <div id="globe-hit" aria-hidden="true"></div>
@@ -396,14 +569,23 @@ UNIVERSE_MARKUP = """
   </div>
   <div class="open-bottom">
     <div class="globe-hint" id="globe-hint">drag to spin &middot; pinch to zoom</div>
-    <div class="open-title" id="open-title">Years in Motion</div>
-    <div class="open-sub" id="open-sub"></div>
-    <div class="open-bar">
-      <div class="open-facts u-num" id="open-facts"></div>
-      <div class="open-actions">
-        <button type="button" class="u-btn" id="open-replay">&#8634; Replay</button>
-        <a class="u-btn" href="#numbers" id="open-skip">Explore &darr;</a>
+    <div class="open-stage-slot">
+      <div class="open-live-wrap" id="open-live-wrap" aria-live="off">
+        <div class="open-live-inner" id="open-live-inner">
+          <div class="open-live-era" id="open-live-era"></div>
+          <div class="open-live-quote" id="open-live-quote"></div>
+          <div class="open-live-meta u-num" id="open-live-meta"></div>
+        </div>
       </div>
+      <div class="open-title-wrap" id="open-title-wrap">
+        <div class="open-title" id="open-title">Aura Universe</div>
+        <div class="open-sub" id="open-sub"></div>
+        <div class="open-facts u-num" id="open-facts"></div>
+      </div>
+    </div>
+    <div class="open-actions">
+      <button type="button" class="u-btn" id="open-replay">&#8634; Replay</button>
+      <button type="button" class="u-btn" id="open-skip">Skip &darr;</button>
     </div>
   </div>
 </section>
@@ -609,8 +791,61 @@ UNIVERSE_JS = r"""
   const ACTS = U.acts || [];
   const STATS = U.stats || {};
   const qs = new URLSearchParams(window.location.search);
+  const REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const frameParam = qs.has('frame') ? Math.max(0, Math.min(1, parseFloat(qs.get('frame')) || 0)) : null;
-  const stillMode = qs.get('still') === '1';
+  const stillMode = qs.get('still') === '1' || REDUCED;
+  const MONTHS_S = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const fmtDate = iso => {
+    const p = String(iso || '').slice(0, 10).split('-');
+    if (p.length < 3) return iso || '';
+    return `${MONTHS_S[parseInt(p[1], 10) - 1] || p[1]} ${parseInt(p[2], 10)}, ${p[0]}`;
+  };
+
+  // Top scroll progress bar + right desktop section dot-rail
+  (function initChrome() {
+    const fill = $('u-progress-fill');
+    function updateProg() {
+      if (!fill) return;
+      const doc = document.documentElement;
+      const max = Math.max(1, doc.scrollHeight - window.innerHeight);
+      fill.style.width = Math.min(100, Math.max(0, (window.scrollY / max) * 100)).toFixed(2) + '%';
+    }
+    window.addEventListener('scroll', updateProg, { passive: true });
+    updateProg();
+
+    const rail = $('u-dot-nav');
+    if (!rail) return;
+    const candidates = [
+      ['open', 'Globe'], ['map', 'Map'], ['numbers', 'Totals'], ['eras', 'Eras'],
+      ['calendar', 'Calendar'], ['fame', 'Best Efforts'], ['races', 'Race Replay'], ['body', 'Body'],
+      ['today', 'Today'], ['insights', 'Insights'], ['week', 'Week'], ['details', 'Details']
+    ];
+    const links = new Map();
+    candidates.forEach(([id, label]) => {
+      const sec = $(id);
+      if (!sec || sec.style.display === 'none') return;
+      const a = document.createElement('a');
+      a.href = '#' + id;
+      a.setAttribute('aria-label', label);
+      const sp = document.createElement('span');
+      sp.textContent = label;
+      a.appendChild(sp);
+      rail.appendChild(a);
+      links.set(id, a);
+    });
+    if ('IntersectionObserver' in window && links.size) {
+      const obs = new IntersectionObserver(entries => {
+        entries.forEach(en => {
+          if (en.isIntersecting) {
+            links.forEach((a, k) => a.classList.toggle('active', k === en.target.id));
+          }
+        });
+      }, { rootMargin: '-40% 0px -48% 0px' });
+      links.forEach((_, id) => { const el = $(id); if (el) obs.observe(el); });
+      const first = links.keys().next().value;
+      if (first) links.get(first).classList.add('active');
+    }
+  })();
 
   function bindSpeed(groupEl, onPick) {
     if (!groupEl) return () => {};
@@ -729,31 +964,83 @@ UNIVERSE_JS = r"""
     };
   }
 
-  // 1. HERO GLOBE
+  // 1. HERO GLOBE (cinematic year-by-year cold open + interactive controls)
   (function initGlobe() {
     const gpsActs = ACTS.filter(a => a[8] != null && a[9] != null);
     if (!gpsActs.length && !(U.land && U.land.length)) { hideSec('open'); return; }
     const canvas = $('globe-canvas'), ctx = canvas.getContext('2d');
+    const elYear = $('open-year'), elEraDot = $('open-era-dot'), elEraName = $('open-era-name');
+    const elMiles = $('open-miles'), elActs = $('open-acts');
+    const elLiveWrap = $('open-live-wrap'), elLiveInner = $('open-live-inner');
+    const elLiveEra = $('open-live-era'), elLiveQuote = $('open-live-quote'), elLiveMeta = $('open-live-meta');
+    const elTitleWrap = $('open-title-wrap'), skipBtn = $('open-skip');
     const RAD = Math.PI / 180;
+    const shortestAngleDelta = (fromDeg, toDeg) => ((toDeg - fromDeg + 540) % 360) - 180;
     const toVec = (la, ln) => { const p = la * RAD, l = ln * RAD; return [Math.cos(p) * Math.sin(l), Math.sin(p), Math.cos(p) * Math.cos(l)]; };
     const rotVec = (v, cL, sL, cP, sP) => {
       const x1 = v[0] * cL - v[2] * sL, z1 = v[0] * sL + v[2] * cL;
       return [x1, v[1] * cP - z1 * sP, v[1] * sP + z1 * cP];
     };
     const landRings = (U.land || []).map(s => decodePoly(s, 2).map(([la, ln]) => toVec(la, ln))).filter(r => r.length > 2);
-    const totalActs = gpsActs.length || ACTS.length;
-    const pts = gpsActs.map((a, idx) => ({
-      v: toVec(a[8], a[9]), lat: a[8], lng: a[9], col: eraColor(a[7]),
-      yr: String(a[1] || '').slice(0, 4), era: ERA_MAP.get(a[7]),
-      mi: a[3] || 0, u: idx / Math.max(1, gpsActs.length - 1)
-    }));
+
+    const t0 = ACTS.length ? parseDay(ACTS[0][1]) : 0;
+    const t1 = ACTS.length ? parseDay(ACTS[ACTS.length - 1][1]) : 1;
+    const tSpan = Math.max(1, t1 - t0);
+
+    const cumActs = [];
+    const titledActs = [];
+    const pts = [];
     const arcs = [];
-    for (let i = 1; i < pts.length; i++) {
-      if (havKm(pts[i - 1].lat, pts[i - 1].lng, pts[i].lat, pts[i].lng) > 250) {
-        arcs.push({ v0: pts[i - 1].v, v1: pts[i].v, col: pts[i].col, u: pts[i].u });
+    let runMi = 0, prevGps = null;
+    for (let i = 0; i < ACTS.length; i++) {
+      const a = ACTS[i];
+      const mi = a[3] || 0;
+      runMi += mi;
+      const u = tSpan > 1 ? (parseDay(a[1]) - t0) / tSpan : (i / Math.max(1, ACTS.length - 1));
+      cumActs.push({ u, y: String(a[1] || '').slice(0, 4), mi: runMi, n: i + 1, era: a[7] });
+      const rawTitle = String(a[5] || '').trim();
+      const sport = String(a[2] || '').trim();
+      if (rawTitle && rawTitle.toLowerCase() !== sport.toLowerCase() && rawTitle.toLowerCase() !== 'workout') {
+        titledActs.push({ u, date: a[1], title: rawTitle, era: a[7], mi, sport });
+      }
+      if (a[8] != null && a[9] != null) {
+        const v = toVec(a[8], a[9]);
+        const col = eraColor(a[7]);
+        pts.push({ u, lat: a[8], lng: a[9], v, col, yr: String(a[1] || '').slice(0, 4), era: ERA_MAP.get(a[7]), mi });
+        if (prevGps && havKm(prevGps.lat, prevGps.lng, a[8], a[9]) > 250) {
+          arcs.push({ u, v0: prevGps.v, v1: v, col });
+        }
+        prevGps = { lat: a[8], lng: a[9], v };
       }
     }
+
     const cLat0 = (U.center && U.center[0]) || 38, cLng0 = (U.center && U.center[1]) || -95;
+    // Smooth chronological camera flight path across years/cities settling on U.center
+    const CAM_STEPS = 420;
+    const camLat = new Float32Array(CAM_STEPS + 1);
+    const camLng = new Float32Array(CAM_STEPS + 1);
+    let cLatCur = pts.length ? pts[0].lat : cLat0;
+    let cLngCur = pts.length ? pts[0].lng : cLng0;
+    let gi = 0;
+    for (let s = 0; s <= CAM_STEPS; s++) {
+      const p = s / CAM_STEPS;
+      const prog = Math.min(1, p / 0.91);
+      let tgtLat = cLatCur, tgtLng = cLngCur;
+      while (gi < pts.length && pts[gi].u <= prog) {
+        tgtLat = pts[gi].lat; tgtLng = pts[gi].lng; gi++;
+      }
+      if (p > 0.86) {
+        const k = (p - 0.86) / 0.14;
+        tgtLat = tgtLat + (cLat0 - tgtLat) * k;
+        tgtLng = tgtLng + shortestAngleDelta(tgtLng, cLng0) * k;
+      }
+      const ease = p > 0.86 ? 0.16 : 0.085;
+      cLatCur += (Math.max(-44, Math.min(54, tgtLat)) - cLatCur) * ease;
+      cLngCur += shortestAngleDelta(cLngCur, tgtLng) * ease;
+      camLat[s] = cLatCur;
+      camLng[s] = cLngCur;
+    }
+
     const openSec = $('open'), hitEl = $('globe-hit'), hintEl = $('globe-hint');
     let W = 400, H = 560, baseR = 180, cx = 200, cy = 270;
     function resize() {
@@ -761,7 +1048,7 @@ UNIVERSE_JS = r"""
       W = Math.max(280, r.width || 400); H = Math.max(360, r.height || 560);
       canvas.width = Math.round(W * d); canvas.height = Math.round(H * d);
       ctx.setTransform(d, 0, 0, d, 0, 0);
-      baseR = Math.min(W * 0.43, H * 0.34); cx = W * 0.5; cy = H * 0.46;
+      baseR = Math.min(W * 0.43, H * 0.31, 275); cx = W * 0.5; cy = H * (W < 640 ? 0.41 : 0.43);
       if (hitEl) {
         hitEl.style.left = `${(cx - baseR).toFixed(1)}px`;
         hitEl.style.top = `${(cy - baseR).toFixed(1)}px`;
@@ -769,28 +1056,83 @@ UNIVERSE_JS = r"""
         hitEl.style.height = `${(baseR * 2).toFixed(1)}px`;
       }
     }
-    let progress = frameParam !== null ? frameParam : (stillMode ? 0.92 : 0.08);
-    let playing = false, rafId = 0, lastTs = 0;
-    const PLAY_MS = 7500;
+    let progress = frameParam !== null ? frameParam : (stillMode ? 1.0 : 0.0);
+    let playing = false, rafId = 0, lastTs = 0, lastCapSlot = -1, capFadeTimer = 0;
+    const PLAY_MS = 10500;
+    const CAP_SLOT_P = 0.055;
+
+    $('open-sub').textContent = `${U.y0}\u2013${U.y1} \u00b7 ${fmtInt(STATS.cities || 1)} ${STATS.cities === 1 ? 'city' : 'cities'} \u00b7 ${fmtInt(STATS.countries || 1)} ${STATS.countries === 1 ? 'country' : 'countries'}`;
+    $('open-facts').textContent = `${STATS.earth_cmp} around Earth \u00b7 ${STATS.total_hours} hrs`;
 
     // Camera: 'auto' follows the story, 'user' while dragged/zoomed, 'easing' while gliding back to auto.
     const MIN_LAT = -78, MAX_LAT = 78, MIN_ZOOM = 1, MAX_ZOOM = 4;
     const RESUME_DELAY_MS = 4000, EASE_BACK_MS = 1400;
-    let zoom = 1, viewLat = 0, viewLng = 0, cameraMode = 'auto';
+    let zoom = 1, viewLat = camLat[0], viewLng = camLng[0], cameraMode = 'auto';
     let userInteracting = false, velLng = 0, velLat = 0, lastMoveTs = 0;
     let resumeTimer = 0, easeStart = null, pausedByUser = false, hintDismissed = false;
     const normLng = ln => (((ln % 360) + 540) % 360) - 180;
     const clampLat = la => Math.max(MIN_LAT, Math.min(MAX_LAT, la));
     function autoCam(p) {
+      const fs = Math.max(0, Math.min(1, p)) * CAM_STEPS;
+      const i0 = Math.min(CAM_STEPS, Math.floor(fs));
+      const i1 = Math.min(CAM_STEPS, i0 + 1);
+      const frac = fs - i0;
       return {
-        lat: Math.max(-45, Math.min(55, cLat0 * 0.72 + Math.sin(p * Math.PI) * 10)),
-        lng: normLng(cLng0 + (p - 0.85) * 85)
+        lat: camLat[i0] + (camLat[i1] - camLat[i0]) * frac,
+        lng: normLng(camLng[i0] + shortestAngleDelta(camLng[i0], camLng[i1]) * frac)
       };
     }
 
-    function render(p) {
+    function setCaptionContent(item) {
+      if (!elLiveEra || !elLiveQuote || !elLiveMeta) return;
+      if (!item) { elLiveEra.innerHTML = ''; elLiveQuote.textContent = ''; elLiveMeta.textContent = ''; return; }
+      const era = ERA_MAP.get(item.era);
+      const col = era ? era.color : '#fc4c02';
+      elLiveEra.style.color = col;
+      elLiveEra.innerHTML = `<span class="u-pdot" style="background:${esc(col)}"></span>${esc(era ? era.name : item.era)}`;
+      elLiveQuote.textContent = item.title;
+      elLiveMeta.textContent = `${fmtDate(item.date)}${item.mi ? ` \u00b7 ${item.mi.toFixed(1)} mi` : ''}`;
+    }
+
+    function updateCaption(p, u, instant) {
+      if (!elLiveWrap || !elLiveInner) return;
+      const capAlpha = Math.max(0, Math.min(1, (0.78 - p) / 0.10));
+      elLiveWrap.style.opacity = capAlpha.toFixed(3);
+      if (!titledActs.length || capAlpha <= 0.005) return;
+      const slot = Math.floor(p / CAP_SLOT_P);
+      if (!instant && slot === lastCapSlot) return;
+      lastCapSlot = slot;
+      let lo = 0, hi = titledActs.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (titledActs[mid].u <= u) lo = mid; else hi = mid - 1;
+      }
+      const item = titledActs[lo];
+      if (capFadeTimer) { clearTimeout(capFadeTimer); capFadeTimer = 0; }
+      if (instant || stillMode) {
+        elLiveInner.style.transition = 'none';
+        setCaptionContent(item);
+        elLiveInner.style.opacity = '1';
+      } else {
+        elLiveInner.style.transition = 'opacity 140ms ease';
+        elLiveInner.style.opacity = '0.15';
+        capFadeTimer = setTimeout(() => {
+          setCaptionContent(item);
+          elLiveInner.style.transition = 'opacity 220ms ease';
+          elLiveInner.style.opacity = '1';
+          capFadeTimer = 0;
+        }, 120);
+      }
+    }
+
+    function syncSkipLabel() {
+      if (!skipBtn) return;
+      skipBtn.innerHTML = progress >= 0.96 ? 'Explore &darr;' : 'Skip &darr;';
+    }
+
+    function render(p, instantCaption) {
       progress = Math.max(0, Math.min(1, p));
-      const u = Math.min(1, progress / 0.92);
+      const u = Math.min(1, progress / 0.91);
       if (cameraMode === 'auto') {
         const a = autoCam(progress);
         viewLat = a.lat; viewLng = a.lng; zoom = 1;
@@ -800,23 +1142,23 @@ UNIVERSE_JS = r"""
       const cP = Math.cos(viewLat * RAD), sP = Math.sin(viewLat * RAD);
 
       ctx.clearRect(0, 0, W, H);
-      const halo = ctx.createRadialGradient(cx, cy, R * 0.86, cx, cy, R * 1.32);
+      const halo = ctx.createRadialGradient(cx, cy, R * 0.85, cx, cy, R * 1.32);
       halo.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
       halo.addColorStop(0.55, 'rgba(56, 189, 248, 0.04)');
       halo.addColorStop(1, 'rgba(5, 6, 10, 0)');
       ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(cx, cy, R * 1.32, 0, Math.PI * 2); ctx.fill();
 
-      const sph = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.25, R * 0.1, cx, cy, R);
-      sph.addColorStop(0, '#121b30'); sph.addColorStop(0.75, '#090e1a'); sph.addColorStop(1, '#05070e');
+      const sph = ctx.createRadialGradient(cx - R * 0.28, cy - R * 0.28, R * 0.1, cx, cy, R);
+      sph.addColorStop(0, '#121b30'); sph.addColorStop(0.72, '#090e1a'); sph.addColorStop(1, '#05070e');
       ctx.fillStyle = sph; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
 
       ctx.save();
       ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
       // Graticule
-      ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 0.8; ctx.beginPath();
+      ctx.strokeStyle = 'rgba(255,255,255,0.045)'; ctx.lineWidth = 0.8; ctx.beginPath();
       for (let la = -60; la <= 60; la += 30) {
         let down = false;
-        for (let ln = -180; ln <= 180; ln += 12) {
+        for (let ln = -180; ln <= 180; ln += 10) {
           const rv = rotVec(toVec(la, ln), cL, sL, cP, sP);
           if (rv[2] > 0) { const x = cx + rv[0] * R, y = cy - rv[1] * R; if (!down) { ctx.moveTo(x, y); down = true; } else ctx.lineTo(x, y); }
           else down = false;
@@ -824,7 +1166,7 @@ UNIVERSE_JS = r"""
       }
       for (let ln = -180; ln < 180; ln += 30) {
         let down = false;
-        for (let la = -80; la <= 80; la += 10) {
+        for (let la = -80; la <= 80; la += 8) {
           const rv = rotVec(toVec(la, ln), cL, sL, cP, sP);
           if (rv[2] > 0) { const x = cx + rv[0] * R, y = cy - rv[1] * R; if (!down) { ctx.moveTo(x, y); down = true; } else ctx.lineTo(x, y); }
           else down = false;
@@ -832,77 +1174,188 @@ UNIVERSE_JS = r"""
       }
       ctx.stroke();
 
-      // Continents
-      ctx.fillStyle = 'rgba(180, 204, 240, 0.08)';
-      ctx.strokeStyle = 'rgba(180, 204, 240, 0.20)';
+      // Continents: exact z=0 limb-clipped filled & stroked polygons
+      ctx.fillStyle = 'rgba(180, 204, 240, 0.09)';
+      ctx.strokeStyle = 'rgba(180, 204, 240, 0.22)';
       ctx.lineWidth = 0.85;
-      for (let i = 0; i < landRings.length; i++) {
-        const ring = landRings[i];
-        ctx.beginPath();
-        let down = false;
-        for (let j = 0; j < ring.length; j++) {
-          const rv = rotVec(ring[j], cL, sL, cP, sP);
-          if (rv[2] > 0) {
-            const x = cx + rv[0] * R, y = cy - rv[1] * R;
-            if (!down) { ctx.moveTo(x, y); down = true; } else ctx.lineTo(x, y);
-          } else down = false;
+      for (let rIdx = 0; rIdx < landRings.length; rIdx++) {
+        const ring = landRings[rIdx], m = ring.length;
+        const rv = new Array(m);
+        let visCount = 0;
+        for (let j = 0; j < m; j++) {
+          const v = rotVec(ring[j], cL, sL, cP, sP);
+          rv[j] = v;
+          if (v[2] > 0) visCount++;
         }
-        ctx.stroke();
-      }
+        if (visCount === 0) continue;
+        if (visCount === m) {
+          ctx.beginPath();
+          for (let j = 0; j < m; j++) {
+            const px = cx + rv[j][0] * R, py = cy - rv[j][1] * R;
+            if (j === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+        } else {
+          ctx.beginPath();
+          let started = false;
+          for (let j = 0; j < m; j++) {
+            const a = rv[j], b = rv[(j + 1) % m];
+            if (a[2] > 0 && b[2] > 0) {
+              if (!started) { ctx.moveTo(cx + a[0] * R, cy - a[1] * R); started = true; }
+              ctx.lineTo(cx + b[0] * R, cy - b[1] * R);
+            } else if (a[2] > 0 && b[2] <= 0) {
+              const t = a[2] / (a[2] - b[2]);
+              const ix = a[0] + t * (b[0] - a[0]), iy = a[1] + t * (b[1] - a[1]);
+              if (!started) ctx.moveTo(cx + a[0] * R, cy - a[1] * R);
+              ctx.lineTo(cx + ix * R, cy - iy * R); started = false;
+            } else if (a[2] <= 0 && b[2] > 0) {
+              const t = a[2] / (a[2] - b[2]);
+              const ix = a[0] + t * (b[0] - a[0]), iy = a[1] + t * (b[1] - a[1]);
+              ctx.moveTo(cx + ix * R, cy - iy * R);
+              ctx.lineTo(cx + b[0] * R, cy - b[1] * R); started = true;
+            }
+          }
+          ctx.stroke();
 
-      // Travel arcs & glowing GPS points
-      ctx.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < arcs.length; i++) {
-        const a = arcs[i];
-        if (a.u > u) break;
-        const dot = Math.max(-1, Math.min(1, a.v0[0]*a.v1[0] + a.v0[1]*a.v1[1] + a.v0[2]*a.v1[2]));
-        const om = Math.acos(dot);
-        if (om < 0.002) continue;
-        const sinOm = Math.sin(om);
-        ctx.strokeStyle = a.col;
-        ctx.globalAlpha = progress >= 0.9 ? 0.25 : 0.45;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        let down = false;
-        for (let k = 0; k <= 24; k++) {
-          const f = k / 24, w0 = Math.sin((1 - f) * om) / sinOm, w1 = Math.sin(f * om) / sinOm;
-          const rv = rotVec([w0*a.v0[0]+w1*a.v1[0], w0*a.v0[1]+w1*a.v1[1], w0*a.v0[2]+w1*a.v1[2]], cL, sL, cP, sP);
-          if (rv[2] > 0) {
-            const x = cx + rv[0] * R, y = cy - rv[1] * R;
-            if (!down) { ctx.moveTo(x, y); down = true; } else ctx.lineTo(x, y);
-          } else down = false;
+          let firstVis = 0;
+          while (firstVis < m && rv[firstVis][2] <= 0) firstVis++;
+          ctx.beginPath();
+          let pen = false, exitAng = null;
+          for (let step = 0; step <= m; step++) {
+            const a = rv[(firstVis + step) % m], b = rv[(firstVis + step + 1) % m];
+            if (a[2] > 0) {
+              const px = cx + a[0] * R, py = cy - a[1] * R;
+              if (!pen) { ctx.moveTo(px, py); pen = true; } else ctx.lineTo(px, py);
+              if (b[2] <= 0) {
+                const t = a[2] / (a[2] - b[2]);
+                const ix = a[0] + t * (b[0] - a[0]), iy = a[1] + t * (b[1] - a[1]);
+                ctx.lineTo(cx + ix * R, cy - iy * R);
+                exitAng = Math.atan2(-iy, ix);
+              }
+            } else if (b[2] > 0 && exitAng !== null) {
+              const t = a[2] / (a[2] - b[2]);
+              const ix = a[0] + t * (b[0] - a[0]), iy = a[1] + t * (b[1] - a[1]);
+              const entryAng = Math.atan2(-iy, ix);
+              const da = ((entryAng - exitAng + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+              const segs = Math.max(1, Math.ceil(Math.abs(da) / (0.14 / Math.sqrt(zoom))));
+              for (let k = 1; k <= segs; k++) {
+                const ang = exitAng + da * (k / segs);
+                ctx.lineTo(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R);
+              }
+              exitAng = null;
+            }
+          }
+          ctx.closePath(); ctx.fill();
         }
-        ctx.stroke();
-      }
-      const dotScale = 1 + (zoom - 1) * 0.2;
-      let cumMi = 0, curPt = pts[0] || null, shownN = 0;
-      for (let i = 0; i < pts.length; i++) {
-        const pt = pts[i];
-        if (pt.u > u) break;
-        cumMi += pt.mi; shownN++; curPt = pt;
-        const rv = rotVec(pt.v, cL, sL, cP, sP);
-        if (rv[2] <= 0.02) continue;
-        const x = cx + rv[0] * R, y = cy - rv[1] * R;
-        const aFade = 0.35 + 0.65 * Math.min(1, rv[2] * 1.4);
-        ctx.fillStyle = pt.col;
-        ctx.globalAlpha = 0.22 * aFade;
-        ctx.beginPath(); ctx.arc(x, y, 5.5 * dotScale, 0, Math.PI * 2); ctx.fill();
-        ctx.globalAlpha = 0.72 * aFade;
-        ctx.beginPath(); ctx.arc(x, y, 2.3 * dotScale, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();
 
       ctx.strokeStyle = 'rgba(148, 195, 255, 0.24)'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
 
-      const scaleTot = progress >= 0.96 ? STATS.total_mi : (pts.length ? cumMi * (STATS.total_mi / Math.max(1, pts.reduce((s, p) => s + p.mi, 0))) : STATS.total_mi);
-      $('open-year').textContent = (curPt && curPt.yr) || U.y1;
-      $('open-era-dot').style.background = (curPt && curPt.col) || '#fc4c02';
-      $('open-era-name').textContent = (curPt && curPt.era && curPt.era.name) || `${U.y0}\u2013${U.y1}`;
-      $('open-miles').textContent = `${fmtInt(scaleTot)} mi`;
-      $('open-acts').textContent = `${fmtInt(progress >= 0.96 ? ACTS.length : shownN)} activities`;
-      $('open-sub').textContent = `${U.y0}\u2013${U.y1} \u00b7 ${fmtInt(STATS.cities || 1)} cities \u00b7 ${fmtInt(STATS.countries || 1)} countries`;
-      $('open-facts').textContent = `${STATS.earth_cmp} around Earth \u00b7 ${STATS.total_hours} hrs`;
+      // Strictly clip arcs & glowing dots inside the globe disc
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2); ctx.clip();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+
+      // Great-circle travel arcs (front hemisphere z > 0, limb-faded, trail bloom)
+      for (let i = 0; i < arcs.length; i++) {
+        const a = arcs[i];
+        if (a.u > u) break;
+        const age = u - a.u;
+        const baseAlpha = progress >= 0.96 ? 0.24 : (age < 0.22 ? 0.28 + (1 - age / 0.22) * 0.62 : 0.20);
+        const dot = Math.max(-1, Math.min(1, a.v0[0]*a.v1[0] + a.v0[1]*a.v1[1] + a.v0[2]*a.v1[2]));
+        const om = Math.acos(dot);
+        if (om < 0.002) continue;
+        const sinOm = Math.sin(om);
+        ctx.strokeStyle = a.col;
+        ctx.lineWidth = progress >= 0.96 ? 1.3 : 1.9;
+        let prevRv = null;
+        for (let k = 0; k <= 26; k++) {
+          const f = k / 26, w0 = Math.sin((1 - f) * om) / sinOm, w1 = Math.sin(f * om) / sinOm;
+          const rv = rotVec([w0*a.v0[0]+w1*a.v1[0], w0*a.v0[1]+w1*a.v1[1], w0*a.v0[2]+w1*a.v1[2]], cL, sL, cP, sP);
+          if (prevRv && (prevRv[2] > 0 || rv[2] > 0)) {
+            let xA = prevRv[0], yA = prevRv[1], zA = prevRv[2];
+            let xB = rv[0], yB = rv[1], zB = rv[2];
+            if (zA > 0 && zB <= 0) { const t = zA / (zA - zB); xB = xA + t*(xB - xA); yB = yA + t*(yB - yA); zB = 0; }
+            else if (zA <= 0 && zB > 0) { const t = zA / (zA - zB); xA = xA + t*(xB - xA); yA = yA + t*(yB - yA); zA = 0; }
+            const limbFade = Math.min(1, Math.pow(Math.max(0, (zA + zB) * 0.5), 0.6) * 1.15);
+            const segAlpha = baseAlpha * limbFade;
+            if (segAlpha > 0.01) {
+              ctx.globalAlpha = segAlpha;
+              ctx.beginPath(); ctx.moveTo(cx + xA * R, cy - yA * R); ctx.lineTo(cx + xB * R, cy - yB * R); ctx.stroke();
+            }
+          }
+          prevRv = rv;
+        }
+      }
+
+      const isPhone = W < 640;
+      const dotScale = 1 + (zoom - 1) * 0.2;
+      const coreR = (isPhone ? 2.1 : 2.4) * dotScale;
+      const haloR = (isPhone ? 6.0 : 7.4) * dotScale;
+      let latestPt = null;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        if (pt.u > u) break;
+        const rv = rotVec(pt.v, cL, sL, cP, sP);
+        if (rv[2] <= 0) continue;
+        const x = cx + rv[0] * R, y = cy - rv[1] * R;
+        const zFade = Math.min(1, Math.pow(rv[2], 0.45) * 1.08);
+        const isFresh = (u - pt.u) < 0.04 && progress < 0.96;
+        ctx.fillStyle = pt.col;
+        ctx.globalAlpha = (isFresh ? 0.30 : 0.14) * zFade;
+        ctx.beginPath(); ctx.arc(x, y, isFresh ? haloR * 1.3 : haloR, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = (isFresh ? 0.96 : 0.52) * zFade;
+        ctx.beginPath(); ctx.arc(x, y, isFresh ? coreR * 1.35 : coreR, 0, Math.PI * 2); ctx.fill();
+        latestPt = { x, y, col: pt.col, zFade };
+      }
+
+      // Pulsing beacon on the leading visible activity
+      if (latestPt) {
+        const pulse = 0.5 + 0.5 * Math.sin(progress * Math.PI * 44);
+        const ringR = (isPhone ? 6.5 : 8) + pulse * (isPhone ? 6.5 : 8);
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = 0.95 * latestPt.zFade;
+        ctx.beginPath(); ctx.arc(latestPt.x, latestPt.y, isPhone ? 2.6 : 3.0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = latestPt.col;
+        ctx.globalAlpha = (0.82 - 0.35 * pulse) * latestPt.zFade;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath(); ctx.arc(latestPt.x, latestPt.y, ringR, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
+
+      // Update year-by-year HUD odometer
+      if (progress >= 0.99) {
+        const lastEra = ERAS.length ? ERAS[ERAS.length - 1] : null;
+        elYear.textContent = U.y0 === U.y1 ? String(U.y0) : `${U.y0}\u2013${U.y1}`;
+        elEraDot.style.background = lastEra ? lastEra.color : '#fc4c02';
+        elEraName.textContent = lastEra ? lastEra.name : '';
+        elMiles.textContent = `${fmtInt(STATS.total_mi)} mi`;
+        elActs.textContent = `${fmtInt(ACTS.length)} activities`;
+      } else {
+        let lo = 0, hi = cumActs.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (cumActs[mid].u <= u) lo = mid; else hi = mid - 1;
+        }
+        const cur = cumActs[lo] || { y: String(U.y0), mi: 0, n: 0, era: ERAS[0] && ERAS[0].k };
+        const era = ERA_MAP.get(cur.era);
+        elYear.textContent = cur.y;
+        elEraDot.style.background = era ? era.color : '#fc4c02';
+        elEraName.textContent = era ? era.name : `${U.y0}\u2013${U.y1}`;
+        elMiles.textContent = `${fmtInt(cur.mi)} mi`;
+        elActs.textContent = `${fmtInt(cur.n)} activities`;
+      }
+
+      updateCaption(progress, u, !!instantCaption);
+      if (elTitleWrap) {
+        const titleAlpha = Math.max(0, Math.min(1, (progress - 0.74) / 0.16));
+        elTitleWrap.style.opacity = titleAlpha.toFixed(3);
+        elTitleWrap.style.transform = `translateY(${((1 - titleAlpha) * 10).toFixed(1)}px)`;
+      }
+      syncSkipLabel();
     }
 
     const hasInertia = () => !userInteracting && Math.hypot(velLng, velLat) >= 0.0015;
@@ -1138,12 +1591,25 @@ UNIVERSE_JS = r"""
       cancelResume();
       pausedByUser = false; velLng = 0; velLat = 0;
       cameraMode = 'auto'; zoom = 1;
-      playing = true; progress = 0;
-      render(0);
+      playing = true; progress = 0; lastCapSlot = -1;
+      render(0, true);
       ensureLoop();
     });
+    if (skipBtn) {
+      skipBtn.addEventListener('click', () => {
+        if (progress < 0.96) {
+          cancelResume();
+          playing = false; pausedByUser = false;
+          velLng = 0; velLat = 0; cameraMode = 'auto'; zoom = 1;
+          render(1, true);
+        } else {
+          const tgt = $('numbers');
+          if (tgt) tgt.scrollIntoView({ behavior: stillMode ? 'auto' : 'smooth', block: 'start' });
+        }
+      });
+    }
     resize();
-    render(progress);
+    render(progress, true);
     if (!stillMode && frameParam === null) {
       playing = true; ensureLoop();
     }

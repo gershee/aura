@@ -13,6 +13,30 @@ from .schema import humanize_column
 MAX_RANGE_DAYS = 1096  # ~3 years
 MAX_CSV_ROWS = 120
 
+CRUNCH_METRIC_GROUPS: dict[str, tuple[str, ...]] = {
+    "sleep": ("score", "in_bed_h", "asleep_h", "deep_min", "rem_min", "awake_min", "bed_clock", "wake_clock"),
+    "activities": ("run_miles", "run_avg_hr"),
+    "stress": ("sleep_stress", "day_stress_avg"),
+    "steps": ("day_steps",),
+    "heart": ("hrv", "rhr", "resp_avg"),
+    "recovery": ("score", "hrv", "rhr", "bb_change"),
+}
+
+CRUNCH_METRIC_LABELS: dict[str, str] = {
+    "sleep": "Sleep",
+    "activities": "Activities",
+    "stress": "Stress",
+    "steps": "Steps",
+    "heart": "Heart & HRV",
+    "recovery": "Recovery",
+}
+
+CRUNCH_PRESET_DAYS: dict[str, int] = {
+    "24h": 1,
+    "7d": 6,
+    "30d": 29,
+}
+
 SUMMARY_METRICS: tuple[tuple[str, str, int], ...] = (
     ("score", "", 1),
     ("hrv", " ms", 1),
@@ -49,12 +73,29 @@ CSV_COLUMNS: tuple[str, ...] = (
 )
 
 
+def normalize_crunch_metrics(metrics: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Validate and order Crunch data-type keys; None defaults to all 6 groups."""
+    if metrics is None:
+        return list(CRUNCH_METRIC_GROUPS.keys())
+    if not isinstance(metrics, (list, tuple)):
+        raise ValueError("metrics must be a list of data type names.")
+    seen: list[str] = []
+    for raw in metrics:
+        k = str(raw or "").strip().lower()
+        if k in CRUNCH_METRIC_GROUPS and k not in seen:
+            seen.append(k)
+    if not seen:
+        raise ValueError("Pick at least one data type.")
+    return [k for k in CRUNCH_METRIC_GROUPS if k in seen]
+
+
 def resolve_window(
     df: pd.DataFrame,
     mode: str = "ask",
     question: str = "",
     date_from: str | None = None,
     date_to: str | None = None,
+    preset: str | None = None,
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
     if df is None or df.empty:
         raise ValueError("No health data is available yet.")
@@ -65,6 +106,16 @@ def resolve_window(
     if mode == "recent":
         start = max(min_d, max_d - pd.Timedelta(days=6))
         return start, max_d
+
+    if mode == "crunch":
+        p = (preset or "7d").strip().lower()
+        if p in CRUNCH_PRESET_DAYS:
+            start = max(min_d, max_d - pd.Timedelta(days=CRUNCH_PRESET_DAYS[p]))
+            return start, max_d
+        if p == "custom":
+            mode = "range"
+        else:
+            raise ValueError("preset must be one of: 24h, 7d, 30d, custom.")
 
     if mode == "range":
         if not date_from or not date_to:
@@ -127,6 +178,8 @@ def build_fact_pack(
     question: str = "",
     date_from: str | None = None,
     date_to: str | None = None,
+    preset: str | None = None,
+    metrics: list[str] | tuple[str, ...] | None = None,
     max_bytes: int = 60_000,
 ) -> dict[str, Any]:
     """Build a compact Markdown fact pack strictly <= max_bytes with human-readable labels."""
@@ -134,7 +187,22 @@ def build_fact_pack(
     work["date"] = pd.to_datetime(work["date"])
     work = work.sort_values("date").reset_index(drop=True)
 
-    w_start, w_end = resolve_window(work, mode=mode, question=question, date_from=date_from, date_to=date_to)
+    selected_groups: list[str] | None = None
+    allowed_cols: set[str] | None = None
+    if mode == "crunch":
+        selected_groups = normalize_crunch_metrics(metrics)
+        allowed_cols = set()
+        for gk in selected_groups:
+            allowed_cols.update(CRUNCH_METRIC_GROUPS[gk])
+
+    w_start, w_end = resolve_window(
+        work,
+        mode=mode,
+        question=question,
+        date_from=date_from,
+        date_to=date_to,
+        preset=preset,
+    )
     win = work[(work["date"] >= w_start) & (work["date"] <= w_end)].copy()
     max_d = work["date"].max()
     base90 = work[work["date"] >= (max_d - pd.Timedelta(days=89))]
@@ -143,13 +211,19 @@ def build_fact_pack(
         f"# Aura Personal Health Fact Pack ({mode})",
         f"- Requested window: {w_start.strftime('%Y-%m-%d')} to {w_end.strftime('%Y-%m-%d')} ({len(win)} days)",
         f"- Full dataset span: {work['date'].min().strftime('%Y-%m-%d')} to {max_d.strftime('%Y-%m-%d')} ({len(work)} days)",
+    ]
+    if selected_groups is not None:
+        lines.append("- Selected data types: " + ", ".join(CRUNCH_METRIC_LABELS[g] for g in selected_groups))
+    lines.extend([
         "",
         "## Metrics Summary (Window vs 90-Day & All-Time Baselines)",
         "| Metric | Window Mean | Window Median | 90-Day Mean | All-Time Mean | Window Days |",
         "| --- | --- | --- | --- | --- | --- |",
-    ]
+    ])
 
     for col, unit, nd in SUMMARY_METRICS:
+        if allowed_cols is not None and col not in allowed_cols:
+            continue
         if col not in work.columns:
             continue
         w_vals = pd.to_numeric(win[col], errors="coerce").dropna()
@@ -165,10 +239,13 @@ def build_fact_pack(
         )
 
     # Best and worst nights in window
-    rank_col = "score" if ("score" in win.columns and win["score"].notna().sum() >= 2) else (
-        "hrv" if ("hrv" in win.columns and win["hrv"].notna().sum() >= 2) else None
+    include_nights = selected_groups is None or any(g in selected_groups for g in ("sleep", "heart", "recovery"))
+    rank_col = (
+        "score"
+        if ("score" in win.columns and win["score"].notna().sum() >= 2)
+        else ("hrv" if ("hrv" in win.columns and win["hrv"].notna().sum() >= 2) else None)
     )
-    if rank_col:
+    if include_nights and rank_col:
         valid_nights = win.dropna(subset=[rank_col])
         if len(valid_nights) >= 2:
             best = valid_nights.sort_values(rank_col, ascending=False).head(3)
@@ -183,10 +260,11 @@ def build_fact_pack(
                     lines.append(f"- {tag}: " + " | ".join(parts))
 
     # Activities in window (or most recent activity in recent mode)
+    include_acts = selected_groups is None or ("activities" in selected_groups)
     acts = list(activities or [])
     ws_s, we_s = w_start.strftime("%Y-%m-%d"), w_end.strftime("%Y-%m-%d")
-    win_acts = [a for a in acts if ws_s <= str(a.get("date") or "") <= we_s]
-    if mode == "recent" and not win_acts and acts:
+    win_acts = [a for a in acts if ws_s <= str(a.get("date") or "") <= we_s] if include_acts else []
+    if mode == "recent" and include_acts and not win_acts and acts:
         win_acts = [sorted(acts, key=lambda a: str(a.get("date") or ""))[-1]]
     if win_acts:
         lines.extend(["", f"## Activities ({len(win_acts)})"])
@@ -215,7 +293,13 @@ def build_fact_pack(
                 lines.append(f"- **{f.get('title')}** [{conf}]: {f.get('text')}")
 
     # Daily rows CSV with human-readable headers
-    avail_csv = [c for c in CSV_COLUMNS if c in win.columns and win[c].notna().any()]
+    avail_csv = [
+        c
+        for c in CSV_COLUMNS
+        if c in win.columns
+        and win[c].notna().any()
+        and (allowed_cols is None or c in ("date", "dow", "away") or c in allowed_cols)
+    ]
     if avail_csv and not win.empty:
         csv_df = win[avail_csv].tail(MAX_CSV_ROWS).copy()
         csv_df["date"] = pd.to_datetime(csv_df["date"]).dt.strftime("%Y-%m-%d")
@@ -236,10 +320,14 @@ def build_fact_pack(
         else:
             md = encoded[:max_bytes].decode("utf-8", errors="ignore")
 
-    return {
+    out: dict[str, Any] = {
         "markdown": md,
         "window_start": ws_s,
         "window_end": we_s,
         "n_rows": int(len(win)),
         "mode": mode,
     }
+    if mode == "crunch":
+        out["preset"] = (preset or "7d").strip().lower()
+        out["metrics"] = selected_groups or list(CRUNCH_METRIC_GROUPS.keys())
+    return out

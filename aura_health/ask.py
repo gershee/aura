@@ -8,7 +8,7 @@ import pandas as pd
 
 from .config import AuraConfig
 from .credentials import CredentialStore
-from .factpack import build_fact_pack
+from .factpack import CRUNCH_METRIC_LABELS, build_fact_pack, normalize_crunch_metrics
 from .llm import complete
 
 SYSTEM_PROMPT = """You are Aura, a personal health insight assistant.
@@ -43,16 +43,22 @@ def ask_aura(
     mode: str = "ask",
     date_from: str | None = None,
     date_to: str | None = None,
+    preset: str | None = None,
+    metrics: list[str] | tuple[str, ...] | None = None,
     fact_pack_only: bool = False,
 ) -> dict[str, Any]:
     mode = (mode or "ask").strip().lower()
-    if mode not in ("ask", "recent", "range"):
-        raise ValueError("mode must be one of: ask, recent, range")
+    if mode not in ("ask", "recent", "range", "crunch"):
+        raise ValueError("mode must be one of: ask, recent, range, crunch")
     q_clean = (question or "").strip()
     if len(q_clean) > 500:
         raise ValueError("Question must be 500 characters or fewer.")
     if mode == "ask" and not q_clean:
         raise ValueError("Please enter a question.")
+
+    selected_metrics: list[str] | None = None
+    if mode == "crunch":
+        selected_metrics = normalize_crunch_metrics(metrics)
 
     pack = build_fact_pack(
         df=df,
@@ -62,6 +68,8 @@ def ask_aura(
         question=q_clean,
         date_from=date_from,
         date_to=date_to,
+        preset=preset,
+        metrics=selected_metrics,
     )
     if fact_pack_only:
         return {"answer": "", "pack": pack}
@@ -70,13 +78,17 @@ def ask_aura(
         prompt_q = q_clean or "Analyze my most recent night, recent activity, and current recovery vs my normal baseline."
     elif mode == "range":
         prompt_q = q_clean or f"Summarize my sleep, recovery, and activity between {pack['window_start']} and {pack['window_end']} vs my baseline."
+    elif mode == "crunch":
+        m_labels = ", ".join(CRUNCH_METRIC_LABELS[m] for m in (selected_metrics or []))
+        base_q = f"Crunch my {m_labels} data from {pack['window_start']} to {pack['window_end']} vs my baseline."
+        prompt_q = f"{base_q} Focus on: {q_clean}" if q_clean else base_q
     else:
         prompt_q = q_clean
 
     user_prompt = f"User question: {prompt_q}\n\n---\n{pack['markdown']}"
     api_key = creds.get(f"llm_{cfg.llm.provider}_key")
     raw = complete(cfg.llm, api_key, SYSTEM_PROMPT, user_prompt, max_tokens=600)
-    return {
+    out: dict[str, Any] = {
         "answer": sanitize_answer(raw),
         "window_start": pack["window_start"],
         "window_end": pack["window_end"],
@@ -84,3 +96,7 @@ def ask_aura(
         "mode": mode,
         "pack_bytes": len(pack["markdown"].encode("utf-8")),
     }
+    if mode == "crunch":
+        out["preset"] = pack.get("preset", preset or "7d")
+        out["metrics"] = pack.get("metrics", selected_metrics or [])
+    return out

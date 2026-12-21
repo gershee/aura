@@ -115,6 +115,27 @@ class TestLLMAndAsk(unittest.TestCase):
         pack_range = build_fact_pack(df, acts, mode="range", date_from="2026-10-01", date_to="2026-10-15")
         self.assertEqual(pack_range["n_rows"], 15)
 
+        pack_crunch_24h = build_fact_pack(df, acts, mode="crunch", preset="24h", metrics=["sleep", "heart"])
+        self.assertEqual(pack_crunch_24h["n_rows"], 2)
+        self.assertEqual(pack_crunch_24h["metrics"], ["sleep", "heart"])
+        self.assertIn("Selected data types: Sleep, Heart & HRV", pack_crunch_24h["markdown"])
+        self.assertNotIn("## Activities (", pack_crunch_24h["markdown"])
+
+        pack_crunch_30d = build_fact_pack(df, acts, mode="crunch", preset="30d", metrics=["activities", "steps"])
+        self.assertEqual(pack_crunch_30d["n_rows"], 30)
+        self.assertNotIn("## Best & Worst Nights", pack_crunch_30d["markdown"])
+
+        pack_crunch_custom = build_fact_pack(
+            df, acts, mode="crunch", preset="custom",
+            date_from="2026-10-01", date_to="2026-10-10", metrics=["recovery"],
+        )
+        self.assertEqual(pack_crunch_custom["n_rows"], 10)
+
+        with self.assertRaises(ValueError):
+            build_fact_pack(df, acts, mode="crunch", preset="7d", metrics=[])
+        with self.assertRaises(ValueError):
+            build_fact_pack(df, acts, mode="crunch", preset="bogus", metrics=["sleep"])
+
         with self.assertRaises(ValueError):
             build_fact_pack(df, acts, mode="range", date_from="2026-10-15", date_to="2026-10-01")
         with self.assertRaises(ValueError):
