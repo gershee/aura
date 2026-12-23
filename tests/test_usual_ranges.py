@@ -87,7 +87,6 @@ class TestUsualRanges(unittest.TestCase):
         self.assertEqual(vital_status(7.46, 7.48, 8.62, good_hi=True, nd=1), "normal")
         self.assertEqual(vital_status(7.44, 7.48, 8.62, good_hi=True, nd=1), "off")
 
-    @slow
     def test_today_metrics_displayed_range_iff_normal(self):
         # Verify on full demo dataset (including anomaly clean_home masking) and test dataset
         demo_df, _, _ = get_synthetic_dataset(days=DEFAULT_DEMO_DAYS, end_date=DEFAULT_DEMO_END, seed=DEFAULT_DEMO_SEED)
