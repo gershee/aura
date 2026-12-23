@@ -20,8 +20,8 @@ env -u PYTHONPATH -u PYTHONHOME .venv/bin/pip install -e ".[dev]"
 ```
 
 Optional extras:
-- Garmin Connect support: `pip install 'aura-health[garmin]'`
-- Keyring integration: `pip install 'aura-health[keyring]'`
+- Garmin Connect support: `pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"`
+- Keyring integration: `pip install "aura-health[keyring] @ git+https://github.com/gershee/aura"`
 
 ---
 

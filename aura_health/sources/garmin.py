@@ -39,6 +39,16 @@ RUN_TYPES = frozenset({
     "ultra_run",
 })
 
+_GARMIN_MISSING_DEP_MSG = (
+    "Garmin support requires the optional garmin extra (not included by default in install.sh). "
+    "Install from GitHub with:\n"
+    '  pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"\n'
+    "If you installed via install.sh into ~/.aura/venv (which has no pip when created by uv), run:\n"
+    '  uv pip install --python ~/.aura/venv/bin/python "aura-health[garmin] @ git+https://github.com/gershee/aura"\n'
+    "or, if uv is not installed:\n"
+    '  ~/.aura/venv/bin/pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"'
+)
+
 MI_METERS_UNUSED = MI_METERS
 
 
@@ -360,9 +370,7 @@ def login_garmin(
     try:
         from garminconnect import Garmin  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise RuntimeError(
-            "Garmin support requires the optional dependency: pip install 'aura-health[garmin]'"
-        ) from exc
+        raise RuntimeError(_GARMIN_MISSING_DEP_MSG) from exc
 
     ensure_private_dir(token_dir)
     g = Garmin(email=email, password=password, prompt_mfa=prompt_mfa)
@@ -380,9 +388,7 @@ def _resume_garmin(token_dir: Path) -> Any:
     try:
         from garminconnect import Garmin  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise RuntimeError(
-            "Garmin support requires the optional dependency: pip install 'aura-health[garmin]'"
-        ) from exc
+        raise RuntimeError(_GARMIN_MISSING_DEP_MSG) from exc
     if not (token_dir / "oauth1_token.json").exists():
         raise RuntimeError("No cached Garmin tokens found. Run 'aura setup' to sign in.")
     g = Garmin()

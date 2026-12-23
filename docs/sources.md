@@ -7,7 +7,7 @@ Aura normalizes every source into a single **wake-date-keyed daily table** (`~/.
 ## 1. Garmin Connect
 
 - **Provides:** Sleep stages & sleep score, overnight HRV, resting HR, respiration, SpO2, daytime stress, Body Battery, steps, and activities (summary + start coordinates).
-- **Install extra:** `pip install 'aura-health[garmin]'`
+- **Install extra:** `pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"`
 - **Setup:** Run `aura setup`, select Garmin Connect, and enter your email, password, and MFA code if prompted. OAuth tokens are cached locally under `~/.aura/tokens/garmin/` (mode `0600`).
 - **Limits:** Relies on the unofficial community `garminconnect` / `garth` libraries. Garmin may occasionally invalidate cached tokens or ask for MFA again. Activity pulls include summaries and start coordinates only (no automatic GPX/FIT track download; optionally drop `.gpx` files into `~/.aura/raw/garmin/gpx/<activityId>.gpx` or pair with Strava / Apple Health for full route polylines).
 

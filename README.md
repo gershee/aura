@@ -61,7 +61,7 @@ Aura merges whichever sources you connect and automatically skips any view whose
 
 | Source | What it brings in | Notes &amp; honest limits |
 | --- | --- | --- |
-| **Garmin Connect** | Sleep, HRV, resting HR, stress, Body Battery, steps, activities | Uses an unofficial community library (`pip install 'aura-health[garmin]'`); MFA supported. Add Strava or GPX files for full route lines. |
+| **Garmin Connect** | Sleep, HRV, resting HR, stress, Body Battery, steps, activities | Uses an unofficial community library (`pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"`); MFA supported. Add Strava or GPX files for full route lines. |
 | **Apple Health** | Sleep, HRV (SDNN), resting HR, respiration, SpO2, steps, workouts + GPX routes | Manual iPhone `export.zip` / `export.xml` import. |
 | **Health Connect / Google Fit** | Sleep, HRV, resting HR, steps, activities | No cloud API exists for Health Connect; imports CSV or Google Takeout ZIP. |
 | **Strava API** | Activities, GPS polylines, and heart-rate streams | **Activities only** — sleep and HRV views stay hidden unless paired with another source. |
