@@ -12,8 +12,7 @@ from aura_health.config import AuraConfig, LLMConfig
 from aura_health.credentials import CredentialStore
 from aura_health.factpack import build_fact_pack
 from aura_health.llm import LLMError, complete, verify_connection
-from aura_health.normalize import merge_sources
-from aura_health.sources.synthetic import generate_synthetic_data
+from tests.helpers import get_synthetic_dataset
 
 
 class _FakeLLMServer:
@@ -101,8 +100,7 @@ class TestLLMAndAsk(unittest.TestCase):
             complete(LLMConfig(provider="none"), None, "sys", "hi")
 
     def test_fact_pack_and_ask_aura(self):
-        res = generate_synthetic_data(days=90, end_date=dt.date(2026, 11, 15), seed=99)
-        df, _det, acts = merge_sources([res])
+        df, _det, acts = get_synthetic_dataset(days=90, end_date=dt.date(2026, 11, 15), seed=99)
 
         pack_recent = build_fact_pack(df, acts, mode="recent")
         self.assertLessEqual(len(pack_recent["markdown"].encode("utf-8")), 60_000)

@@ -15,14 +15,13 @@ from pathlib import Path
 from aura_health.cli import main as cli_main
 from aura_health.config import AuraConfig, LLMConfig, load_config
 from aura_health.credentials import CredentialStore
-from aura_health.modules import run_all_modules
-from aura_health.normalize import merge_sources
 from aura_health.server import create_server, render_hub_html
-from aura_health.sources.synthetic import generate_synthetic_data
+from tests.helpers import get_synthetic_pipeline, slow
 from tests.test_llm_and_ask import _FakeLLMServer
 
 
 class TestSetupAndCLI(unittest.TestCase):
+    @slow
     def test_noninteractive_setup_and_demo(self):
         with tempfile.TemporaryDirectory() as td:
             old_env = {k: os.environ.get(k) for k in ("HOME", "AURA_HOME", "AURA_CONFIG_DIR", "AURA_CREDENTIAL_BACKEND")}
@@ -67,10 +66,9 @@ class TestSetupAndCLI(unittest.TestCase):
                     else:
                         os.environ[k] = v
 
+    @slow
     def test_serve_endpoints_localhost(self):
-        res = generate_synthetic_data(days=90, end_date=dt.date(2026, 11, 15), seed=123)
-        df, det, acts = merge_sources([res])
-        findings, ctx, skipped = run_all_modules(df, det, acts)
+        df, _det, acts, findings, ctx, skipped = get_synthetic_pipeline(days=90, end_date=dt.date(2026, 11, 15), seed=123)
 
         with _FakeLLMServer() as llm_srv, tempfile.TemporaryDirectory() as td:
             creds = CredentialStore(path=Path(td) / "creds.json", force_file=True)
@@ -164,10 +162,9 @@ class TestSetupAndCLI(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    @slow
     def test_hub_offline_state_llm_none(self):
-        res = generate_synthetic_data(days=60, end_date=dt.date(2026, 11, 15), seed=42)
-        df, det, acts = merge_sources([res])
-        _findings, ctx, _skipped = run_all_modules(df, det, acts)
+        df, _det, acts, _findings, ctx, _skipped = get_synthetic_pipeline(days=60, end_date=dt.date(2026, 11, 15), seed=42)
         cfg = AuraConfig(llm=LLMConfig(provider="none"))
         hub = render_hub_html(cfg, df, ctx, activities=acts, sources_used=["demo"])
         self.assertIn("aura setup", hub)

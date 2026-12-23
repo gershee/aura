@@ -49,7 +49,8 @@ class TestPrivacy(unittest.TestCase):
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
             if (
-                rel.startswith(".git/")
+                rel == ".git"
+                or rel.startswith(".git/")
                 or rel.startswith(".venv")
                 or rel.startswith(".pytest_cache/")
                 or ".egg-info/" in rel

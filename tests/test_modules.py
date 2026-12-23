@@ -10,15 +10,15 @@ from aura_health.modules import run_all_modules
 from aura_health.normalize import merge_sources
 from aura_health.sick import assess_latest
 from aura_health.sources import SourceResult
-from aura_health.sources.synthetic import generate_synthetic_data
+from tests.helpers import get_synthetic_dataset, slow
 
 
 class TestModules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        res = generate_synthetic_data(days=200, end_date=dt.date(2026, 11, 15), seed=42)
-        cls.df, cls.details, cls.acts = merge_sources([res])
+        cls.df, cls.details, cls.acts = get_synthetic_dataset(days=200, end_date=dt.date(2026, 11, 15), seed=42)
 
+    @slow
     def test_all_modules_on_synthetic_data(self):
         findings, ctx, skipped = run_all_modules(self.df, self.details, self.acts)
         self.assertGreaterEqual(len(findings), 8)

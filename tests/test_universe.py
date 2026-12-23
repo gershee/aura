@@ -17,12 +17,10 @@ from aura_health.geo import (
     haversine_m,
     trim_polyline_ends,
 )
-from aura_health.modules import run_all_modules
-from aura_health.normalize import merge_sources
 from aura_health.report import render_report_html
 from aura_health.sources.apple_health import parse_export_file
-from aura_health.sources.synthetic import generate_synthetic_data
 from aura_health.universe import build_universe_payload, detect_eras, render_universe_standalone_html
+from tests.helpers import get_synthetic_pipeline, get_synthetic_source, slow
 
 
 class TestUniverse(unittest.TestCase):
@@ -94,7 +92,7 @@ class TestUniverse(unittest.TestCase):
         self.assertIsNotNone(san_off[0]["start_latlng"])
 
     def test_era_detection_on_synthetic_data(self):
-        res = generate_synthetic_data(days=120, end_date=dt.date(2026, 11, 15), seed=202601)
+        res = get_synthetic_source(days=120, end_date=dt.date(2026, 11, 15), seed=202601)
         payload = build_universe_payload(res.daily, res.activities)
         eras = payload["eras"]
         self.assertGreaterEqual(len(eras), 3)
@@ -138,10 +136,9 @@ class TestUniverse(unittest.TestCase):
             self.assertTrue(len(decode_polyline(act["polyline"], 5)) >= 2)
             self.assertEqual(act["start_latlng"], [42.355, -71.074])
 
+    @slow
     def test_report_renders_with_and_without_gps(self):
-        res = generate_synthetic_data(days=90, end_date=dt.date(2026, 11, 15), seed=7)
-        df, det, acts = merge_sources([res])
-        findings, ctx, skipped = run_all_modules(df, det, acts)
+        df, _det, acts, findings, ctx, skipped = get_synthetic_pipeline(days=90, end_date=dt.date(2026, 11, 15), seed=7)
 
         html_with_gps = render_report_html(df, findings, ctx, skipped=skipped, activities=acts)
         self.assertIn("window.__AURA_UNIVERSE__", html_with_gps)
@@ -187,6 +184,7 @@ class TestUniverse(unittest.TestCase):
             self.assertEqual(loaded.privacy.trim_m, 150.0)
             self.assertEqual(loaded.privacy.privacy_radius_m, 800.0)
 
+    @slow
     def test_cli_universe_subcommand(self):
         with tempfile.TemporaryDirectory() as td:
             old_env = {k: os.environ.get(k) for k in ("HOME", "AURA_HOME", "AURA_CONFIG_DIR", "AURA_CREDENTIAL_BACKEND")}

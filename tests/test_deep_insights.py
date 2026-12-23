@@ -8,11 +8,10 @@ import unittest
 import pandas as pd
 
 from aura_health.insights import compute_cards_from_frames, render_deep_insights_section
-from aura_health.modules import run_all_modules
 from aura_health.normalize import merge_sources
 from aura_health.report import render_report_html
 from aura_health.sources import SourceResult
-from aura_health.sources.synthetic import DEFAULT_DEMO_DAYS, generate_synthetic_data
+from tests.helpers import get_synthetic_dataset, get_synthetic_pipeline, slow
 
 EXPECTED_12_NON_CAL_CARDS = {
     "weekend_bedtime",
@@ -49,26 +48,22 @@ def _visible_text(html_doc: str) -> str:
 
 
 class TestDeepInsights(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        res = generate_synthetic_data(days=DEFAULT_DEMO_DAYS)
-        cls.df, cls.details, cls.acts = merge_sources([res])
-        cls.findings, cls.ctx, cls.skipped = run_all_modules(
-            cls.df, details=cls.details, activities=cls.acts
-        )
-
+    @slow
     def test_all_12_non_calendar_cards_fire_on_demo(self):
-        self.assertEqual(self.skipped, [])
-        cards_data = self.ctx.get("deep_insights", {})
+        _df, _det, _acts, _findings, ctx, skipped = get_synthetic_pipeline()
+        self.assertEqual(skipped, [])
+        cards_data = ctx.get("deep_insights", {})
         by_id = {c["id"]: c for c in cards_data.get("cards", [])}
         self.assertEqual(set(by_id.keys()), EXPECTED_12_NON_CAL_CARDS)
         self.assertEqual(by_id["yoga_recovery"].get("badge"), "lead")
 
+    @slow
     def test_calendar_card_gates_on_and_off(self):
-        no_cal_ids = {c["id"] for c in self.ctx.get("deep_insights", {}).get("cards", [])}
+        df, _det, acts, _findings, ctx, _skipped = get_synthetic_pipeline()
+        no_cal_ids = {c["id"] for c in ctx.get("deep_insights", {}).get("cards", [])}
         self.assertNotIn("calendar_recovery", no_cal_ids)
 
-        df2 = self.df.copy()
+        df2 = df.copy()
         cal_rows = []
         for i, d in enumerate(df2["date"].head(360)):
             is_late = (i % 4 == 0)
@@ -87,13 +82,14 @@ class TestDeepInsights(unittest.TestCase):
             if is_busy and i + 1 < len(df2):
                 df2.loc[i, "day_stress_avg"] = float(df2.loc[i, "day_stress_avg"]) + 5.0
                 df2.loc[i + 1, "hrv"] = float(df2.loc[i + 1, "hrv"]) - 5.0
-        cards_cal = compute_cards_from_frames(df2, activities=self.acts, cal_days=pd.DataFrame(cal_rows))
+        cards_cal = compute_cards_from_frames(df2, activities=acts, cal_days=pd.DataFrame(cal_rows))
         cal_ids = {c["id"] for c in cards_cal.get("cards", [])}
         self.assertIn("calendar_recovery", cal_ids)
 
     def test_thin_and_strava_only_data_gate_off_cleanly(self):
-        short_df = self.df.tail(120).copy()
-        short_acts = [a for a in self.acts if str(a.get("date") or "") >= short_df["date"].min().strftime("%Y-%m-%d")]
+        df, _det, acts = get_synthetic_dataset()
+        short_df = df.tail(120).copy()
+        short_acts = [a for a in acts if str(a.get("date") or "") >= short_df["date"].min().strftime("%Y-%m-%d")]
         short_cards = compute_cards_from_frames(short_df, activities=short_acts)
         short_ids = {c["id"] for c in short_cards.get("cards", [])}
         for long_id in (
@@ -111,20 +107,22 @@ class TestDeepInsights(unittest.TestCase):
         strava_cards = compute_cards_from_frames(s_df, activities=s_acts)
         self.assertEqual(strava_cards.get("cards", []), [])
 
+    @slow
     def test_rendered_report_has_no_external_urls_or_code_tokens(self):
-        cards_html = render_deep_insights_section(self.ctx["deep_insights"])
+        df, _det, acts, findings, ctx, skipped = get_synthetic_pipeline()
+        cards_html = render_deep_insights_section(ctx["deep_insights"])
         self.assertNotIn("http://", cards_html)
         self.assertNotIn("https://", cards_html)
         self.assertIn("Mobility &amp; recovery", cards_html)
         self.assertIn("Yoga days", cards_html)
 
         full_html = render_report_html(
-            self.df,
-            self.findings,
-            self.ctx,
-            skipped=self.skipped,
+            df,
+            findings,
+            ctx,
+            skipped=skipped,
             sources_used=["demo"],
-            activities=self.acts,
+            activities=acts,
         )
         self.assertNotIn("http://", full_html)
         self.assertNotIn("https://", full_html)
