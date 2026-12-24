@@ -23,6 +23,8 @@ RESP_TYPE = "HKQuantityTypeIdentifierRespiratoryRate"
 SPO2_TYPE = "HKQuantityTypeIdentifierOxygenSaturation"
 STEPS_TYPE = "HKQuantityTypeIdentifierStepCount"
 
+_QUANTITY_TYPES = frozenset({HRV_TYPE, RHR_TYPE, RESP_TYPE, SPO2_TYPE, STEPS_TYPE})
+
 ASLEEP_VALUES = frozenset({
     "HKCategoryValueSleepAnalysisAsleep",
     "HKCategoryValueSleepAnalysisAsleepUnspecified",
@@ -194,67 +196,84 @@ def parse_export_stream(stream: IO[bytes]) -> dict[str, Any]:
     rhr_by_day: dict[str, list[float]] = {}
     resp_by_day: dict[str, list[float]] = {}
     spo2_by_day: dict[str, list[float]] = {}
-    steps_by_day: dict[str, float] = {}
+    steps_by_day_src: dict[str, dict[str, float]] = {}
     activities: list[dict[str, Any]] = []
     workout_routes: list[dict[str, Any]] = []
 
-    context = ET.iterparse(stream, events=("end",))
-    for _event, elem in context:
+    root: ET.Element | None = None
+    depth = 0
+    context = ET.iterparse(stream, events=("start", "end"))
+    for event, elem in context:
+        if event == "start":
+            if root is None:
+                root = elem
+            depth += 1
+            continue
+        depth -= 1
         tag = elem.tag
         if tag == "Record":
             rtype = elem.attrib.get("type", "")
-            start_dt = _parse_apple_dt(elem.attrib.get("startDate"))
-            end_dt = _parse_apple_dt(elem.attrib.get("endDate"))
+            if rtype == SLEEP_TYPE:
+                start_dt = _parse_apple_dt(elem.attrib.get("startDate"))
+                end_dt = _parse_apple_dt(elem.attrib.get("endDate"))
+                if start_dt and end_dt and end_dt > start_dt:
+                    val = elem.attrib.get("value", "")
+                    src = elem.attrib.get("sourceName", "")
+                    wday = _wake_day_key(end_dt)
+                    b = sleep_buckets.setdefault(wday, {
+                        "in_bed": [],
+                        "asleep": [],
+                        "by_source": {},
+                        "tz_off": None,
+                    })
+                    if start_dt.utcoffset() is not None and b["tz_off"] is None:
+                        b["tz_off"] = round(start_dt.utcoffset().total_seconds() / 3600.0, 2)
+                    mins = (end_dt - start_dt).total_seconds() / 60.0
+                    if val == "HKCategoryValueSleepAnalysisInBed":
+                        b["in_bed"].append((start_dt, end_dt))
+                    elif val == "HKCategoryValueSleepAnalysisAwake":
+                        src_b = b["by_source"].setdefault(
+                            src, {"deep_min": 0.0, "rem_min": 0.0, "core_min": 0.0, "awake_min": 0.0}
+                        )
+                        src_b["awake_min"] += mins
+                        b["in_bed"].append((start_dt, end_dt))
+                    elif val in ASLEEP_VALUES:
+                        b["asleep"].append((start_dt, end_dt))
+                        b["in_bed"].append((start_dt, end_dt))
+                        if val.endswith("Deep") or val.endswith("REM") or val.endswith("Core"):
+                            src_b = b["by_source"].setdefault(
+                                src, {"deep_min": 0.0, "rem_min": 0.0, "core_min": 0.0, "awake_min": 0.0}
+                            )
+                            if val.endswith("Deep"):
+                                src_b["deep_min"] += mins
+                            elif val.endswith("REM"):
+                                src_b["rem_min"] += mins
+                            elif val.endswith("Core"):
+                                src_b["core_min"] += mins
 
-            if rtype == SLEEP_TYPE and start_dt and end_dt and end_dt > start_dt:
-                val = elem.attrib.get("value", "")
-                wday = _wake_day_key(end_dt)
-                b = sleep_buckets.setdefault(wday, {
-                    "in_bed": [],
-                    "asleep": [],
-                    "deep_min": 0.0,
-                    "rem_min": 0.0,
-                    "core_min": 0.0,
-                    "awake_min": 0.0,
-                    "tz_off": None,
-                })
-                if start_dt.utcoffset() is not None and b["tz_off"] is None:
-                    b["tz_off"] = round(start_dt.utcoffset().total_seconds() / 3600.0, 2)
-                mins = (end_dt - start_dt).total_seconds() / 60.0
-                if val == "HKCategoryValueSleepAnalysisInBed":
-                    b["in_bed"].append((start_dt, end_dt))
-                elif val == "HKCategoryValueSleepAnalysisAwake":
-                    b["awake_min"] += mins
-                    b["in_bed"].append((start_dt, end_dt))
-                elif val in ASLEEP_VALUES:
-                    b["asleep"].append((start_dt, end_dt))
-                    b["in_bed"].append((start_dt, end_dt))
-                    if val.endswith("Deep"):
-                        b["deep_min"] += mins
-                    elif val.endswith("REM"):
-                        b["rem_min"] += mins
-                    elif val.endswith("Core"):
-                        b["core_min"] += mins
-
-            elif start_dt is not None:
-                day = start_dt.date().isoformat()
-                try:
-                    num_val = float(elem.attrib.get("value", ""))
-                except (TypeError, ValueError):
-                    num_val = None
-                if num_val is not None:
-                    if rtype == HRV_TYPE:
-                        # Assign overnight HRV (before noon) to that wake date
-                        hrv_by_day.setdefault(day, []).append(num_val)
-                    elif rtype == RHR_TYPE:
-                        rhr_by_day.setdefault(day, []).append(num_val)
-                    elif rtype == RESP_TYPE:
-                        resp_by_day.setdefault(day, []).append(num_val)
-                    elif rtype == SPO2_TYPE:
-                        pct = num_val * 100.0 if num_val <= 1.0 else num_val
-                        spo2_by_day.setdefault(day, []).append(pct)
-                    elif rtype == STEPS_TYPE:
-                        steps_by_day[day] = steps_by_day.get(day, 0.0) + num_val
+            elif rtype in _QUANTITY_TYPES:
+                start_dt = _parse_apple_dt(elem.attrib.get("startDate"))
+                if start_dt is not None:
+                    day = start_dt.date().isoformat()
+                    try:
+                        num_val = float(elem.attrib.get("value", ""))
+                    except (TypeError, ValueError):
+                        num_val = None
+                    if num_val is not None:
+                        if rtype == HRV_TYPE:
+                            # Assign overnight HRV (before noon) to that wake date
+                            hrv_by_day.setdefault(day, []).append(num_val)
+                        elif rtype == RHR_TYPE:
+                            rhr_by_day.setdefault(day, []).append(num_val)
+                        elif rtype == RESP_TYPE:
+                            resp_by_day.setdefault(day, []).append(num_val)
+                        elif rtype == SPO2_TYPE:
+                            pct = num_val * 100.0 if num_val <= 1.0 else num_val
+                            spo2_by_day.setdefault(day, []).append(pct)
+                        elif rtype == STEPS_TYPE:
+                            src = elem.attrib.get("sourceName", "")
+                            day_srcs = steps_by_day_src.setdefault(day, {})
+                            day_srcs[src] = day_srcs.get(src, 0.0) + num_val
             elem.clear()
 
         elif tag == "WorkoutRoute":
@@ -334,17 +353,11 @@ def parse_export_stream(stream: IO[bytes]) -> dict[str, Any]:
                 })
             elem.clear()
 
-        elif tag == "WorkoutRoute":
-            fref = ""
-            for child in elem:
-                if child.tag.rsplit("}", 1)[-1] == "FileReference":
-                    fref = child.attrib.get("path", "") or fref
-            workout_routes.append({
-                "start": elem.attrib.get("startDate", ""),
-                "end": elem.attrib.get("endDate", ""),
-                "file_ref": fref,
-            })
-            elem.clear()
+        if depth == 1 and root is not None:
+            # Clear completed top-level children from root so iterparse does not
+            # retain emptied Record elements; depth >= 2 keeps children of any
+            # open Workout or WorkoutRoute intact until it closes.
+            root.clear()
 
     # Aggregate daily rows
     per_day_acts: dict[str, dict[str, Any]] = {}
@@ -392,7 +405,7 @@ def parse_export_stream(stream: IO[bytes]) -> dict[str, Any]:
         del row["run_hr_x_min"], row["run_hr_min_w"], row["run_last_end_h"]
 
     all_days = sorted(
-        set(sleep_buckets) | set(hrv_by_day) | set(rhr_by_day) | set(resp_by_day) | set(spo2_by_day) | set(steps_by_day) | set(per_day_acts)
+        set(sleep_buckets) | set(hrv_by_day) | set(rhr_by_day) | set(resp_by_day) | set(spo2_by_day) | set(steps_by_day_src) | set(per_day_acts)
     )
     daily_rows: list[dict[str, Any]] = []
     for day in all_days:
@@ -410,20 +423,32 @@ def parse_export_stream(stream: IO[bytes]) -> dict[str, Any]:
                 row["sleep_present"] = 1.0
                 row["in_bed_h"] = round(in_bed_h, 3) if in_bed_h > 0 else None
                 row["asleep_h"] = round(asleep_h, 3) if asleep_h > 0 else None
-                if sb["deep_min"] > 0:
-                    row["deep_min"] = round(sb["deep_min"], 1)
-                if sb["rem_min"] > 0:
-                    row["rem_min"] = round(sb["rem_min"], 1)
-                if sb["core_min"] > 0:
-                    row["light_min"] = round(sb["core_min"], 1)
-                if sb["awake_min"] > 0:
-                    row["awake_min"] = round(sb["awake_min"], 1)
+                by_src = sb["by_source"]
+                if by_src:
+                    chosen = max(
+                        by_src.values(),
+                        key=lambda s: (s["deep_min"] + s["rem_min"] + s["core_min"], s["awake_min"]),
+                    )
+                    deep_min = chosen["deep_min"]
+                    rem_min = chosen["rem_min"]
+                    core_min = chosen["core_min"]
+                    awake_min = chosen["awake_min"]
+                else:
+                    deep_min = rem_min = core_min = awake_min = 0.0
+                if deep_min > 0:
+                    row["deep_min"] = round(deep_min, 1)
+                if rem_min > 0:
+                    row["rem_min"] = round(rem_min, 1)
+                if core_min > 0:
+                    row["light_min"] = round(core_min, 1)
+                if awake_min > 0:
+                    row["awake_min"] = round(awake_min, 1)
                 elif in_bed_h > asleep_h > 0:
                     row["awake_min"] = round((in_bed_h - asleep_h) * 60.0, 1)
-                if asleep_h > 0 and sb["rem_min"] > 0:
-                    row["rem_pct"] = round(100.0 * sb["rem_min"] / (asleep_h * 60.0), 1)
-                if asleep_h > 0 and sb["deep_min"] > 0:
-                    row["deep_pct"] = round(100.0 * sb["deep_min"] / (asleep_h * 60.0), 1)
+                if asleep_h > 0 and rem_min > 0:
+                    row["rem_pct"] = round(100.0 * rem_min / (asleep_h * 60.0), 1)
+                if asleep_h > 0 and deep_min > 0:
+                    row["deep_pct"] = round(100.0 * deep_min / (asleep_h * 60.0), 1)
                 if bed_dt and wake_dt:
                     row["bed_clock"] = bed_dt.strftime("%H:%M")
                     row["wake_clock"] = wake_dt.strftime("%H:%M")
@@ -440,8 +465,10 @@ def parse_export_stream(stream: IO[bytes]) -> dict[str, Any]:
             row["resp_avg"] = round(sum(resp_by_day[day]) / len(resp_by_day[day]), 1)
         if day in spo2_by_day:
             row["spo2_avg"] = round(sum(spo2_by_day[day]) / len(spo2_by_day[day]), 1)
-        if day in steps_by_day:
-            row["day_steps"] = round(steps_by_day[day], 0)
+        if day in steps_by_day_src:
+            # Take the largest single source per day: a slight undercount when
+            # devices were worn at different times beats a double count.
+            row["day_steps"] = round(max(steps_by_day_src[day].values()), 0)
         if day in per_day_acts:
             row.update(per_day_acts[day])
         daily_rows.append(row)
