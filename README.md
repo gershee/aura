@@ -86,7 +86,7 @@ Aura lines up your watch data, workouts, and optional weather or calendar contex
 <summary>Statistical methodology</summary>
 
 - **Centered 5-week clean baselines:** Daily outcomes are compared against a centered clean-home window (excluding surrounding days and tagged illness or travel periods) so slow seasonal drifts do not masquerade as acute effects.
-- **Resampling &amp; multiple testing:** Report findings modules use circular-block bootstrap confidence intervals with Benjamini-Hochberg FDR q-values across tested lags and metrics, while the personal insight cards use OLS with HC3 robust standard errors (plus Ridge regression in the pre-bed forecaster) and unadjusted p-values without FDR.
+- **Resampling &amp; multiple testing:** The report's findings use block-bootstrap confidence intervals, because neighbouring days are alike, and Benjamini-Hochberg q-values, because many lags and metrics are tested. The insight cards don't have that second correction. They come from regressions with HC3 robust errors (Ridge for the pre-bed forecast) and show plain p-values, so some will be flukes.
 - **Honest thresholds:** Nonlinear cliffs (such as bedtime or heat inflection points) are only surfaced when a piecewise-linear hinge beats a straight line by BIC.
 - **Silent gating:** Patterns that lack enough history, required metrics, or reliable signal stay hidden rather than guessing.
 

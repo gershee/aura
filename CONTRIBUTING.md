@@ -11,7 +11,7 @@ pytest -v
 ```
 
 You can also run tests with `python3 -B -m unittest discover -s tests`.
-To skip slow end-to-end tests (> ~5 s) during local iteration, set `AURA_FAST_TESTS=1` (e.g. `AURA_FAST_TESTS=1 python3 -B -m unittest discover -s tests`). Default runs and CI execute the full suite.
+The full suite takes a few minutes. To skip the slow end-to-end tests while you work, set `AURA_FAST_TESTS=1`. CI always runs everything.
 
 ## Project layout
 
