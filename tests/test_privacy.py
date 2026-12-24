@@ -32,7 +32,7 @@ _FORBIDDEN_PARTS = [
 ]
 _FORBIDDEN_RE = re.compile("|".join(_FORBIDDEN_PARTS), re.IGNORECASE)
 _AUTHOR_ONLY_FILES = {"LICENSE", "README.md"}
-_REPO_URL_FILES = {"README.md", "install.sh", "CHANGELOG.md"}
+_REPO_URL_FILES = {"README.md", "install.sh", "CHANGELOG.md", "aura_health/sources/garmin.py"}
 _REPO_SLUG = "ge" + "rshee/aura"
 _LABS_NAME = "ge" + "rsh labs"
 _PUBLIC_SITES = (
@@ -49,7 +49,8 @@ class TestPrivacy(unittest.TestCase):
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
             if (
-                rel.startswith(".git/")
+                rel == ".git"
+                or rel.startswith(".git/")
                 or rel.startswith(".venv")
                 or rel.startswith(".pytest_cache/")
                 or ".egg-info/" in rel

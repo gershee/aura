@@ -10,15 +10,13 @@ from aura_health import ledes
 from aura_health.context import approx_daylight_hours, load_calendar_days
 from aura_health.ics import parse_ics_text
 from aura_health.modules import calendar_load, fitness, runfit, training, travel, weather
-from aura_health.normalize import merge_sources
-from aura_health.sources.synthetic import generate_synthetic_data
+from tests.helpers import get_synthetic_dataset
 
 
 class TestPortedModules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        res = generate_synthetic_data(days=260, end_date=dt.date(2026, 11, 15), seed=314)
-        cls.df, cls.details, cls.acts = merge_sources([res])
+        cls.df, cls.details, cls.acts = get_synthetic_dataset(days=260, end_date=dt.date(2026, 11, 15), seed=314)
 
     def test_runfit_fitness_training_and_travel(self):
         rf_f, rf_ctx = runfit.run(self.df, self.acts)

@@ -29,8 +29,7 @@ Aura (`aura_health`) turns multi-source wearable exports and activity streams in
 
 ## 2. Statistical Safeguards
 
-- **Non-overlapping circular block bootstrap** (`stats.py`) preserves multi-day autocorrelation when estimating confidence intervals.
-- **HC3 heteroskedasticity-robust OLS & Ridge regularization** (`insights/stats_utils.py`) guard multi-predictor decompositions against small-sample variance inflation.
-- **Benjamini–Hochberg FDR correction** (`bh_fdr`) controls false discovery across multiple tested lags and vitals.
+- **Circular block bootstrap &amp; Benjamini–Hochberg FDR** (`stats.py`, `modules/`): used for the report's findings. Resampling whole blocks of days keeps neighbouring days together, and q-values correct for testing many lags and metrics.
+- **HC3-robust OLS &amp; Ridge regularization** (`insights/stats_utils.py`, `insights/compute.py`): used for the insight cards (Ridge only in the pre-bed forecaster). Their p-values are not corrected for multiple testing.
 - **BIC model selection** requires nonlinear hinges (bedtime cliffs, heat thresholds) to outperform linear models by at least 2 BIC points.
 - **Zero raw code leakage**: UI templates strip `NaN`/`None` artifacts and humanize internal keys before HTML output.

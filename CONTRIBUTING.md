@@ -11,6 +11,7 @@ pytest -v
 ```
 
 You can also run tests with `python3 -B -m unittest discover -s tests`.
+The full suite takes a few minutes. To skip the slow end-to-end tests while you work, set `AURA_FAST_TESTS=1`. CI always runs everything.
 
 ## Project layout
 

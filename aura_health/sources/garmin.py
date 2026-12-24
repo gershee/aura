@@ -39,6 +39,15 @@ RUN_TYPES = frozenset({
     "ultra_run",
 })
 
+_GARMIN_MISSING_DEP_MSG = (
+    "Garmin support is an optional extra. If you used install.sh, add it with:\n"
+    '  uv pip install --python ~/.aura/venv/bin/python "aura-health[garmin] @ git+https://github.com/gershee/aura"\n'
+    "or, if you don't have uv:\n"
+    '  ~/.aura/venv/bin/pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"\n'
+    "From a clone of the repo:\n"
+    '  .venv/bin/pip install -e ".[garmin]"'
+)
+
 MI_METERS_UNUSED = MI_METERS
 
 
@@ -350,6 +359,16 @@ def parse_activities(raw_index: list[dict[str, Any]] | None) -> tuple[dict[str, 
     return per, acts
 
 
+def _token_client(g: Any) -> tuple[Any, str]:
+    """The object that saves tokens, and the file it writes.
+
+    garminconnect 0.2 signs in through garth; 0.3 dropped garth for its own client.
+    """
+    if hasattr(g, "garth"):
+        return g.garth, "oauth1_token.json"
+    return g.client, "garmin_tokens.json"
+
+
 def login_garmin(
     email: str,
     password: str,
@@ -360,14 +379,12 @@ def login_garmin(
     try:
         from garminconnect import Garmin  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise RuntimeError(
-            "Garmin support requires the optional dependency: pip install 'aura-health[garmin]'"
-        ) from exc
+        raise RuntimeError(_GARMIN_MISSING_DEP_MSG) from exc
 
     ensure_private_dir(token_dir)
     g = Garmin(email=email, password=password, prompt_mfa=prompt_mfa)
     g.login()
-    g.garth.dump(str(token_dir))
+    _token_client(g)[0].dump(str(token_dir))
     for p in token_dir.glob("*"):
         try:
             os.chmod(p, 0o600)
@@ -380,12 +397,10 @@ def _resume_garmin(token_dir: Path) -> Any:
     try:
         from garminconnect import Garmin  # type: ignore[import-not-found]
     except ImportError as exc:
-        raise RuntimeError(
-            "Garmin support requires the optional dependency: pip install 'aura-health[garmin]'"
-        ) from exc
-    if not (token_dir / "oauth1_token.json").exists():
-        raise RuntimeError("No cached Garmin tokens found. Run 'aura setup' to sign in.")
+        raise RuntimeError(_GARMIN_MISSING_DEP_MSG) from exc
     g = Garmin()
+    if not (token_dir / _token_client(g)[1]).exists():
+        raise RuntimeError("No cached Garmin tokens found. Run 'aura setup' to sign in.")
     g.login(str(token_dir))
     return g
 

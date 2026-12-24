@@ -20,8 +20,16 @@ env -u PYTHONPATH -u PYTHONHOME .venv/bin/pip install -e ".[dev]"
 ```
 
 Optional extras:
-- Garmin Connect support: `pip install 'aura-health[garmin]'`
-- Keyring integration: `pip install 'aura-health[keyring]'`
+- Garmin Connect support: `garmin`
+- Keyring integration: `keyring`
+
+```sh
+# After Option A (without uv, use ~/.aura/venv/bin/pip install instead)
+uv pip install --python ~/.aura/venv/bin/python "aura-health[garmin,keyring] @ git+https://github.com/gershee/aura"
+
+# After Option B
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/pip install -e ".[garmin,keyring]"
+```
 
 ---
 

@@ -7,23 +7,21 @@ import unittest
 
 import pandas as pd
 
-from aura_health.modules import anomaly, recovery, run_all_modules
+from aura_health.modules import anomaly, recovery
 from aura_health.modules.recovery import TODAY_METRICS, metric_display_decimals, vital_status, vital_usual_ranges
-from aura_health.normalize import merge_sources
 from aura_health.report import EN_DASH, _usual_ranges_for_vitals, _vital_range_row, render_report_html
 from aura_health.sources.synthetic import (
     DEFAULT_DEMO_DAYS,
     DEFAULT_DEMO_END,
     DEFAULT_DEMO_SEED,
-    generate_synthetic_data,
 )
+from tests.helpers import get_synthetic_dataset, get_synthetic_pipeline, slow
 
 
 class TestUsualRanges(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        res = generate_synthetic_data(days=120, end_date=dt.date(2026, 11, 15), seed=99)
-        cls.df, cls.details, cls.acts = merge_sources([res])
+        cls.df, cls.details, cls.acts = get_synthetic_dataset(days=120, end_date=dt.date(2026, 11, 15), seed=99)
 
     def test_vital_status_classification(self):
         self.assertEqual(vital_status(42.0, 50.0, 70.0, good_hi=True), "off")
@@ -35,6 +33,7 @@ class TestUsualRanges(unittest.TestCase):
         self.assertEqual(vital_status(52.0, 48.0, 56.0, good_hi=False), "normal")
         self.assertEqual(vital_status(None, 48.0, 56.0, good_hi=False), "normal")
 
+    @slow
     def test_today_hero_and_sparklines_share_exact_baseline(self):
         from aura_health.modules import recovery
 
@@ -53,7 +52,7 @@ class TestUsualRanges(unittest.TestCase):
             self.assertAlmostEqual(direct_by_key[key]["p90"], d_p90, places=6)
 
         # 2. Full pipeline identity: _usual_ranges_for_vitals in report.py matches Today hero metrics
-        findings, ctx, _ = run_all_modules(self.df, self.details, self.acts)
+        _df, _det, _acts, findings, ctx, _ = get_synthetic_pipeline(days=120, end_date=dt.date(2026, 11, 15), seed=99)
         today_ctx = ctx["recovery"]["today"]
         by_key = {m["key"]: m for m in today_ctx["metrics"]}
         shared = _usual_ranges_for_vitals(self.df, cols, rec_ctx=ctx.get("recovery"))
@@ -90,8 +89,7 @@ class TestUsualRanges(unittest.TestCase):
 
     def test_today_metrics_displayed_range_iff_normal(self):
         # Verify on full demo dataset (including anomaly clean_home masking) and test dataset
-        demo_res = generate_synthetic_data(days=DEFAULT_DEMO_DAYS, end_date=DEFAULT_DEMO_END, seed=DEFAULT_DEMO_SEED)
-        demo_df, _, _ = merge_sources([demo_res])
+        demo_df, _, _ = get_synthetic_dataset(days=DEFAULT_DEMO_DAYS, end_date=DEFAULT_DEMO_END, seed=DEFAULT_DEMO_SEED)
         _, anom_ctx = anomaly.run(demo_df)
         work_demo = demo_df.copy()
         for win in (anom_ctx.get("windows") or []):

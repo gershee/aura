@@ -61,7 +61,7 @@ Aura merges whichever sources you connect and automatically skips any view whose
 
 | Source | What it brings in | Notes &amp; honest limits |
 | --- | --- | --- |
-| **Garmin Connect** | Sleep, HRV, resting HR, stress, Body Battery, steps, activities | Uses an unofficial community library (`pip install 'aura-health[garmin]'`); MFA supported. Add Strava or GPX files for full route lines. |
+| **Garmin Connect** | Sleep, HRV, resting HR, stress, Body Battery, steps, activities | Uses an unofficial community library (`pip install "aura-health[garmin] @ git+https://github.com/gershee/aura"`); MFA supported. Add Strava or GPX files for full route lines. |
 | **Apple Health** | Sleep, HRV (SDNN), resting HR, respiration, SpO2, steps, workouts + GPX routes | Manual iPhone `export.zip` / `export.xml` import. |
 | **Health Connect / Google Fit** | Sleep, HRV, resting HR, steps, activities | No cloud API exists for Health Connect; imports CSV or Google Takeout ZIP. |
 | **Strava API** | Activities, GPS polylines, and heart-rate streams | **Activities only** — sleep and HRV views stay hidden unless paired with another source. |
@@ -86,7 +86,7 @@ Aura lines up your watch data, workouts, and optional weather or calendar contex
 <summary>Statistical methodology</summary>
 
 - **Centered 5-week clean baselines:** Daily outcomes are compared against a centered clean-home window (excluding surrounding days and tagged illness or travel periods) so slow seasonal drifts do not masquerade as acute effects.
-- **Resampling &amp; multiple testing:** Estimates use circular-block bootstrap confidence intervals to respect multi-day autocorrelation, with Benjamini-Hochberg FDR q-values controlling false discoveries across tested lags and metrics.
+- **Resampling &amp; multiple testing:** The report's findings use block-bootstrap confidence intervals, because neighbouring days are alike, and Benjamini-Hochberg q-values, because many lags and metrics are tested. The insight cards don't have that second correction. They come from regressions with HC3 robust errors (Ridge for the pre-bed forecast) and show plain p-values, so some will be flukes.
 - **Honest thresholds:** Nonlinear cliffs (such as bedtime or heat inflection points) are only surfaced when a piecewise-linear hinge beats a straight line by BIC.
 - **Silent gating:** Patterns that lack enough history, required metrics, or reliable signal stay hidden rather than guessing.
 
