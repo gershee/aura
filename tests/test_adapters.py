@@ -7,9 +7,12 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from aura_health.sources import apple_health
 from aura_health.sources.apple_health import AppleHealthAdapter, parse_export_file, parse_export_stream
 from aura_health.sources.garmin import GarminAdapter, save_raw as save_garmin_raw
 from aura_health.sources.health_connect import HealthConnectAdapter, parse_export as parse_hc_export
@@ -77,6 +80,178 @@ class TestAdapters(unittest.TestCase):
             res = adapter.normalize(raw_root)
             self.assertEqual(len(res.daily), 1)
             self.assertEqual(len(res.activities), 1)
+
+    def test_apple_health_steps_deduplicates_sources(self):
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" value="3000"
+          startDate="2026-10-11 08:00:00 -0400" endDate="2026-10-11 12:00:00 -0400"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" value="4000"
+          startDate="2026-10-11 13:00:00 -0400" endDate="2026-10-11 19:00:00 -0400"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Apple Watch" value="5000"
+          startDate="2026-10-11 08:00:00 -0400" endDate="2026-10-11 12:00:00 -0400"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Apple Watch" value="4000"
+          startDate="2026-10-11 13:00:00 -0400" endDate="2026-10-11 19:00:00 -0400"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" value="4200"
+          startDate="2026-10-12 09:00:00 -0400" endDate="2026-10-12 12:00:00 -0400"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" value="2300"
+          startDate="2026-10-12 14:00:00 -0400" endDate="2026-10-12 18:00:00 -0400"/>
+</HealthData>
+"""
+        parsed = parse_export_stream(io.BytesIO(xml.encode("utf-8")))
+        by_date = {r["date"]: r for r in parsed["daily"]}
+        self.assertEqual(by_date["2026-10-11"]["day_steps"], 9000.0)
+        self.assertEqual(by_date["2026-10-12"]["day_steps"], 6500.0)
+
+    def test_apple_health_sleep_identical_stages_two_sources(self):
+        def _night_records(src: str) -> str:
+            return (
+                f'  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="{src}"'
+                ' value="HKCategoryValueSleepAnalysisAsleepDeep"'
+                ' startDate="2026-10-10 23:00:00 -0400" endDate="2026-10-11 00:30:00 -0400"/>\n'
+                f'  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="{src}"'
+                ' value="HKCategoryValueSleepAnalysisAsleepCore"'
+                ' startDate="2026-10-11 00:30:00 -0400" endDate="2026-10-11 02:00:00 -0400"/>\n'
+                f'  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="{src}"'
+                ' value="HKCategoryValueSleepAnalysisAwake"'
+                ' startDate="2026-10-11 02:00:00 -0400" endDate="2026-10-11 02:15:00 -0400"/>\n'
+                f'  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="{src}"'
+                ' value="HKCategoryValueSleepAnalysisAsleepCore"'
+                ' startDate="2026-10-11 02:15:00 -0400" endDate="2026-10-11 04:45:00 -0400"/>\n'
+                f'  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="{src}"'
+                ' value="HKCategoryValueSleepAnalysisAsleepREM"'
+                ' startDate="2026-10-11 04:45:00 -0400" endDate="2026-10-11 06:15:00 -0400"/>\n'
+            )
+
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<HealthData locale="en_US">\n'
+            + _night_records("Apple Watch")
+            + _night_records("AutoSleep")
+            + "</HealthData>\n"
+        )
+        parsed = parse_export_stream(io.BytesIO(xml.encode("utf-8")))
+        self.assertEqual(len(parsed["daily"]), 1)
+        row = parsed["daily"][0]
+        self.assertAlmostEqual(row["asleep_h"], 7.0, places=3)
+        self.assertAlmostEqual(row["in_bed_h"], 7.25, places=3)
+        self.assertAlmostEqual(row["rem_min"], 90.0, places=1)
+        self.assertAlmostEqual(row["deep_min"], 90.0, places=1)
+        self.assertAlmostEqual(row["light_min"], 240.0, places=1)
+        self.assertAlmostEqual(row["awake_min"], 15.0, places=1)
+        self.assertAlmostEqual(row["rem_pct"], round(100.0 * 90.0 / 420.0, 1), places=1)
+        self.assertAlmostEqual(row["deep_pct"], round(100.0 * 90.0 / 420.0, 1), places=1)
+
+    def test_apple_health_sleep_only_one_source_has_stages(self):
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+  <!-- Night 1: iPhone has InBed/AsleepUnspecified/Awake only; Watch has stages -->
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="iPhone"
+          value="HKCategoryValueSleepAnalysisInBed"
+          startDate="2026-10-10 23:00:00 -0400" endDate="2026-10-11 06:30:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="iPhone"
+          value="HKCategoryValueSleepAnalysisAsleepUnspecified"
+          startDate="2026-10-10 23:00:00 -0400" endDate="2026-10-11 06:00:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="iPhone"
+          value="HKCategoryValueSleepAnalysisAwake"
+          startDate="2026-10-11 06:00:00 -0400" endDate="2026-10-11 06:30:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+          value="HKCategoryValueSleepAnalysisAsleepDeep"
+          startDate="2026-10-10 23:00:00 -0400" endDate="2026-10-11 00:30:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+          value="HKCategoryValueSleepAnalysisAsleepCore"
+          startDate="2026-10-11 00:30:00 -0400" endDate="2026-10-11 04:30:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+          value="HKCategoryValueSleepAnalysisAsleepREM"
+          startDate="2026-10-11 04:30:00 -0400" endDate="2026-10-11 06:00:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+          value="HKCategoryValueSleepAnalysisAwake"
+          startDate="2026-10-11 06:00:00 -0400" endDate="2026-10-11 06:10:00 -0400"/>
+  <!-- Night 2: neither source has stages; pick the largest awake total -->
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="iPhone"
+          value="HKCategoryValueSleepAnalysisAsleepUnspecified"
+          startDate="2026-10-11 23:00:00 -0400" endDate="2026-10-12 06:00:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="iPhone"
+          value="HKCategoryValueSleepAnalysisAwake"
+          startDate="2026-10-12 06:00:00 -0400" endDate="2026-10-12 06:25:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="SleepTracker"
+          value="HKCategoryValueSleepAnalysisAsleepUnspecified"
+          startDate="2026-10-11 23:00:00 -0400" endDate="2026-10-12 06:00:00 -0400"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="SleepTracker"
+          value="HKCategoryValueSleepAnalysisAwake"
+          startDate="2026-10-12 06:00:00 -0400" endDate="2026-10-12 06:15:00 -0400"/>
+</HealthData>
+"""
+        parsed = parse_export_stream(io.BytesIO(xml.encode("utf-8")))
+        by_date = {r["date"]: r for r in parsed["daily"]}
+
+        n1 = by_date["2026-10-11"]
+        self.assertAlmostEqual(n1["deep_min"], 90.0, places=1)
+        self.assertAlmostEqual(n1["light_min"], 240.0, places=1)
+        self.assertAlmostEqual(n1["rem_min"], 90.0, places=1)
+        self.assertAlmostEqual(n1["awake_min"], 10.0, places=1)
+        self.assertAlmostEqual(n1["asleep_h"], 7.0, places=3)
+        self.assertAlmostEqual(n1["in_bed_h"], 7.5, places=3)
+
+        n2 = by_date["2026-10-12"]
+        self.assertNotIn("deep_min", n2)
+        self.assertNotIn("rem_min", n2)
+        self.assertNotIn("light_min", n2)
+        self.assertAlmostEqual(n2["awake_min"], 25.0, places=1)
+        self.assertAlmostEqual(n2["asleep_h"], 7.0, places=3)
+
+    def test_apple_health_parse_export_stream_clears_root_memory(self):
+        hr_rec = (
+            b'  <Record type="HKQuantityTypeIdentifierHeartRate" value="72"'
+            b' startDate="2026-10-11 08:00:00 -0400" endDate="2026-10-11 08:00:00 -0400"/>\n'
+        )
+        workout_and_routes = (
+            b'  <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="45.0" durationUnit="min"'
+            b' totalDistance="5.0" totalDistanceUnit="mi"'
+            b' startDate="2026-10-11 07:30:00 -0400" endDate="2026-10-11 08:15:00 -0400">\n'
+            b'    <WorkoutStatistics type="HKQuantityTypeIdentifierHeartRate" average="152" maximum="171"/>\n'
+            b'    <WorkoutRoute startDate="2026-10-11 07:30:00 -0400" endDate="2026-10-11 08:15:00 -0400">\n'
+            b'      <FileReference path="/workout-routes/route_nested.gpx"/>\n'
+            b'    </WorkoutRoute>\n'
+            b'  </Workout>\n'
+            b'  <WorkoutRoute startDate="2026-10-12 07:30:00 -0400" endDate="2026-10-12 08:00:00 -0400">\n'
+            b'    <FileReference path="/workout-routes/route_top.gpx"/>\n'
+            b'  </WorkoutRoute>\n'
+        )
+        payload = (
+            b'<?xml version="1.0" encoding="UTF-8"?>\n<HealthData locale="en_US">\n'
+            + hr_rec * 200_000
+            + workout_and_routes
+            + b"</HealthData>\n"
+        )
+
+        real_iterparse = ET.iterparse
+        root_elem = None
+        max_root_children = 0
+        end_root_children = None
+
+        def spy_iterparse(source, events=None, *args, **kwargs):
+            nonlocal root_elem, max_root_children, end_root_children
+            for event, elem in real_iterparse(source, events=events, *args, **kwargs):
+                if elem.tag == "HealthData":
+                    root_elem = elem
+                    if event == "end":
+                        end_root_children = len(elem)
+                if root_elem is not None:
+                    n_children = len(root_elem)
+                    if n_children > max_root_children:
+                        max_root_children = n_children
+                yield event, elem
+
+        with mock.patch.object(apple_health.ET, "iterparse", side_effect=spy_iterparse):
+            parsed = parse_export_stream(io.BytesIO(payload))
+
+        self.assertEqual(end_root_children, 0)
+        self.assertLess(max_root_children, 1000)
+        self.assertEqual(len(parsed["activities"]), 1)
+        self.assertEqual(parsed["activities"][0]["avg_hr"], 152.0)
+        self.assertEqual(parsed["activities"][0]["max_hr"], 171.0)
+        refs = [wr["file_ref"] for wr in parsed["workout_routes"]]
+        self.assertEqual(refs, ["/workout-routes/route_nested.gpx", "/workout-routes/route_top.gpx"])
 
     def test_strava_fixtures(self):
         items = [
